@@ -33,6 +33,7 @@ import {
 import {
   appendServerAuditLog,
   clearFailedLoginAttempts,
+  clearFailedLoginAttemptsForUsername,
   computeCrossTeamBenchmarksForUser,
   consolidateDivisionHeadsInState,
   countActiveSystemAdmins,
@@ -658,6 +659,9 @@ app.patch(
     target.role = nextRole;
     target.status = nextStatus;
     target.updatedAt = new Date().toISOString();
+    if (nextStatus === 'ACTIVE') {
+      clearFailedLoginAttemptsForUsername(target.usernameLower);
+    }
 
     const statusChanged = beforeSnapshot.includes(`"status":"ACTIVE"`) !== (nextStatus === 'ACTIVE');
     appendServerAuditLog(state, {
@@ -710,6 +714,7 @@ app.post(
     target.passwordSalt = salt;
     target.mustChangePassword = forceChange;
     target.updatedAt = new Date().toISOString();
+    clearFailedLoginAttemptsForUsername(target.usernameLower);
 
     appendServerAuditLog(state, {
       recordId: target.uid,
@@ -927,42 +932,138 @@ app.post(
     const actor = req.authUser!;
     const actionInput = req.body?.action as Omit<RecoveryAction, 'id' | 'createdAt'> | undefined;
     const updatedCheque = req.body?.updatedCheque as ChequeRecord | undefined;
-    if (!actionInput || !updatedCheque || !updatedCheque.id) {
+    const targetChequeId = String(updatedCheque?.id || actionInput?.chequeId || '').trim();
+    const notes = typeof actionInput?.notes === 'string' ? actionInput.notes.trim() : '';
+
+    if (!actionInput || !updatedCheque || !targetChequeId || !actionInput.actionType) {
       return res.status(400).json({ error: 'Invalid recovery action payload.' });
     }
+    if (!notes) {
+      return res.status(400).json({ error: 'Intervention notes are required to log a recovery action.' });
+    }
 
-    const fullAction: RecoveryAction = {
-      ...actionInput,
-      id: `ACT-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
-      officerName: actor.displayName,
-      officerId: actor.uid,
-      createdAt: new Date().toISOString(),
-      createdBy: actor.displayName,
+    const toFinitePositive = (val: unknown): number | undefined => {
+      if (val === undefined || val === null || val === '') return undefined;
+      const num = Number(val);
+      return Number.isFinite(num) && num >= 0 ? num : undefined;
     };
 
     const state = loadStore();
     state.meta.sampleDismissed = true;
+
+    const existingIdx = state.chequeRecords.findIndex((c) => c.id === targetChequeId);
+    const existingRecord =
+      existingIdx >= 0
+        ? state.chequeRecords[existingIdx]
+        : getEffectiveChequeRecords(state).find((c) => c.id === targetChequeId);
+
+    const baseRecord = existingRecord || updatedCheque;
+    const totalAmount = Number.isFinite(Number(baseRecord.amount)) ? Number(baseRecord.amount) : 0;
+    const prevRecovered = Number.isFinite(Number(baseRecord.recoveredAmount))
+      ? Number(baseRecord.recoveredAmount)
+      : 0;
+
+    const cleanPromisedAmount = toFinitePositive(actionInput.promisedAmount);
+    const cleanRecoveredDelta = toFinitePositive(actionInput.recoveredAmount);
+
+    let nextRecovered = prevRecovered;
+    if (cleanRecoveredDelta !== undefined) {
+      nextRecovered = prevRecovered + cleanRecoveredDelta;
+    } else if (actionInput.actionType === 'FULL_RECOVERY') {
+      nextRecovered = totalAmount;
+    } else if (Number.isFinite(Number(updatedCheque.recoveredAmount))) {
+      nextRecovered = Number(updatedCheque.recoveredAmount);
+    }
+    nextRecovered = Math.max(0, Math.min(totalAmount > 0 ? totalAmount : nextRecovered, nextRecovered));
+    const nextRemaining = Math.max(0, totalAmount - nextRecovered);
+
+    const nextStatus =
+      updatedCheque.recoveryStatus ||
+      actionInput.newStatus ||
+      (nextRemaining === 0 && totalAmount > 0 ? 'RECOVERED' : baseRecord.recoveryStatus);
+
+    const nowIso = new Date().toISOString();
+    const todayStr = nowIso.slice(0, 10);
+
+    const mergedCheque: ChequeRecord = {
+      ...baseRecord,
+      ...updatedCheque,
+      id: targetChequeId,
+      amount: totalAmount,
+      recoveredAmount: nextRecovered,
+      remainingAmount: nextRemaining,
+      recoveryStatus: nextStatus,
+      nextAction:
+        (typeof updatedCheque.nextAction === 'string' && updatedCheque.nextAction.trim()) ||
+        baseRecord.nextAction,
+      nextFollowUpDate:
+        typeof updatedCheque.nextFollowUpDate === 'string'
+          ? updatedCheque.nextFollowUpDate
+          : baseRecord.nextFollowUpDate || '',
+      lastContactDate:
+        actionInput.actionType === 'CONTACT_ATTEMPT' ||
+        actionInput.actionType === 'PAYMENT_PROMISED' ||
+        actionInput.actionType === 'PARTIAL_PAYMENT' ||
+        actionInput.actionType === 'FULL_RECOVERY'
+          ? todayStr
+          : updatedCheque.lastContactDate || baseRecord.lastContactDate || '',
+      resolutionDate:
+        nextStatus === 'RECOVERED'
+          ? updatedCheque.resolutionDate || baseRecord.resolutionDate || todayStr
+          : updatedCheque.resolutionDate || baseRecord.resolutionDate || '',
+      resolutionEvidence:
+        (typeof updatedCheque.resolutionEvidence === 'string' && updatedCheque.resolutionEvidence) ||
+        baseRecord.resolutionEvidence ||
+        '',
+      updatedAt: nowIso,
+      updatedBy: actor.displayName,
+    };
+
+    const fullAction: RecoveryAction = {
+      id: `ACT-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      chequeId: targetChequeId,
+      cxNumber: actionInput.cxNumber || mergedCheque.cxNumber,
+      actionType: actionInput.actionType,
+      officerName: actor.displayName,
+      officerId: actor.uid,
+      notes,
+      ...(actionInput.promisedDate ? { promisedDate: String(actionInput.promisedDate) } : {}),
+      ...(cleanPromisedAmount !== undefined ? { promisedAmount: cleanPromisedAmount } : {}),
+      ...(cleanRecoveredDelta !== undefined ? { recoveredAmount: cleanRecoveredDelta } : {}),
+      ...(actionInput.replacementChequeRef
+        ? { replacementChequeRef: String(actionInput.replacementChequeRef).trim() }
+        : {}),
+      newStatus: nextStatus,
+      createdAt: nowIso,
+      createdBy: actor.displayName,
+    };
+
     state.recoveryActions.unshift(fullAction);
 
-    const idx = state.chequeRecords.findIndex((c) => c.id === updatedCheque.id);
-    if (idx >= 0) {
-      state.chequeRecords[idx] = updatedCheque;
+    if (existingIdx >= 0) {
+      state.chequeRecords[existingIdx] = mergedCheque;
     } else {
-      state.chequeRecords.unshift(updatedCheque);
+      state.chequeRecords.unshift(mergedCheque);
     }
 
     appendServerAuditLog(state, {
-      recordId: updatedCheque.id,
+      recordId: targetChequeId,
       recordType: 'RECOVERY_ACTION',
       operation: 'RECOVERY',
       actor: actor.displayName,
       actorUsername: actor.username,
       actorEmail: actor.email,
       actorRole: actor.role,
-      details: `Action [${fullAction.actionType}] logged: "${fullAction.notes}". Status=${updatedCheque.recoveryStatus}, Remaining=LKR ${updatedCheque.remainingAmount}.`,
+      details: `Action [${fullAction.actionType}] logged for ${mergedCheque.cxName} (${mergedCheque.cxNumber}): "${fullAction.notes}". Status=${mergedCheque.recoveryStatus}, Remaining=LKR ${mergedCheque.remainingAmount}.`,
     });
     saveStore(state);
-    return res.json({ ok: true, action: fullAction, chequeRecords: getEffectiveChequeRecords(state) });
+    return res.json({
+      ok: true,
+      action: fullAction,
+      updatedCheque: mergedCheque,
+      chequeRecords: getEffectiveChequeRecords(state),
+      recoveryActions: state.recoveryActions,
+    });
   }
 );
 

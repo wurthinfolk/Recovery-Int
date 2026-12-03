@@ -11,6 +11,7 @@ import {
   AnalyticalConfig,
   ImportBatch,
   ActionType,
+  RecoveryAction,
   RecoveryStatus,
   DivisionHeadMaster,
   TeamMaster,
@@ -132,6 +133,7 @@ export default function App() {
   const [teams, setTeams] = useState<TeamMaster[]>([]);
   const [admsMaster, setAdmsMaster] = useState<AdmMasterRecord[]>([]);
   const [customersMaster, setCustomersMaster] = useState<CustomerMasterRecord[]>([]);
+  const [recoveryActions, setRecoveryActions] = useState<RecoveryAction[]>([]);
   const [benchmarks, setBenchmarks] = useState<CrossTeamBenchmarkSummary | null>(null);
   const [config, setConfig] = useState<AnalyticalConfig>(DEFAULT_CONFIG);
 
@@ -180,6 +182,7 @@ export default function App() {
     setTeams([]);
     setAdmsMaster([]);
     setCustomersMaster([]);
+    setRecoveryActions([]);
     setBenchmarks(null);
     setConfig(DEFAULT_CONFIG);
     setSelectedRecord(null);
@@ -223,6 +226,7 @@ export default function App() {
         setTeams(payload.teams);
         setAdmsMaster(payload.adms);
         setCustomersMaster(payload.customers);
+        setRecoveryActions(payload.recoveryActions || []);
         setConfig(payload.config);
         setBenchmarks(benchmarkData);
       } catch (err) {
@@ -429,6 +433,7 @@ export default function App() {
     setTeams(payload.teams);
     setAdmsMaster(payload.adms);
     setCustomersMaster(payload.customers);
+    setRecoveryActions(payload.recoveryActions || []);
     setConfig(payload.config);
     setBenchmarks(benchmarkData);
   };
@@ -513,43 +518,102 @@ export default function App() {
       newStatus?: RecoveryStatus;
     }
   ) => {
-    if (!currentUser) return;
-    let newRecovered = record.recoveredAmount || 0;
-    if (details.recoveredAmount) {
-      newRecovered += details.recoveredAmount;
-    } else if (actionType === 'FULL_RECOVERY') {
-      newRecovered = record.amount;
+    if (!currentUser) {
+      throw new Error('Your session has expired. Please sign in again.');
     }
 
-    const newRemaining = Math.max(0, record.amount - newRecovered);
+    const cleanNotes = notes.trim();
+    if (!cleanNotes) {
+      throw new Error('Intervention notes are required.');
+    }
+
+    const totalAmount = Number.isFinite(record.amount) ? record.amount : 0;
+    const prevRecovered = Number.isFinite(record.recoveredAmount) ? record.recoveredAmount : 0;
+    const recoveredDelta =
+      typeof details.recoveredAmount === 'number' &&
+      Number.isFinite(details.recoveredAmount) &&
+      details.recoveredAmount > 0
+        ? details.recoveredAmount
+        : undefined;
+    const promisedAmt =
+      typeof details.promisedAmount === 'number' &&
+      Number.isFinite(details.promisedAmount) &&
+      details.promisedAmount > 0
+        ? details.promisedAmount
+        : undefined;
+
+    let newRecovered = prevRecovered;
+    if (recoveredDelta !== undefined) {
+      newRecovered = prevRecovered + recoveredDelta;
+    } else if (actionType === 'FULL_RECOVERY') {
+      newRecovered = totalAmount;
+    }
+    newRecovered = Math.max(0, Math.min(totalAmount > 0 ? totalAmount : newRecovered, newRecovered));
+
+    const newRemaining = Math.max(0, totalAmount - newRecovered);
     const nextStatus =
-      details.newStatus || (newRemaining === 0 ? 'RECOVERED' : record.recoveryStatus);
+      details.newStatus ||
+      (newRemaining === 0 && totalAmount > 0 ? 'RECOVERED' : record.recoveryStatus);
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const notePreview = cleanNotes.length > 72 ? `${cleanNotes.slice(0, 69)}...` : cleanNotes;
+
+    let computedNextAction = record.nextAction;
+    if (actionType === 'PAYMENT_PROMISED' && details.promisedDate) {
+      computedNextAction = `Awaiting promised payment on ${details.promisedDate}`;
+    } else if (actionType === 'REPLACEMENT_CHEQUE' && details.replacementRef) {
+      computedNextAction = `Replacement cheque: ${details.replacementRef}`;
+    } else if (nextStatus === 'RECOVERED') {
+      computedNextAction = 'Recovery settled';
+    } else if (actionType === 'PARTIAL_PAYMENT') {
+      computedNextAction = `Partial recovery logged: ${notePreview}`;
+    } else if (actionType === 'ESCALATION') {
+      computedNextAction = `Escalated: ${notePreview}`;
+    } else if (actionType === 'CONTACT_ATTEMPT') {
+      computedNextAction = `Contacted (${todayStr}): ${notePreview}`;
+    } else {
+      computedNextAction = notePreview;
+    }
 
     const updatedCheque: ChequeRecord = {
       ...record,
       recoveryStatus: nextStatus,
       recoveredAmount: newRecovered,
       remainingAmount: newRemaining,
-      nextAction: details.promisedDate
-        ? `Awaiting promised payment on ${details.promisedDate}`
-        : record.nextAction,
+      priority: nextStatus === 'RECOVERED' ? 'LOW' : record.priority,
+      priorityScore: nextStatus === 'RECOVERED' ? 10 : record.priorityScore,
+      priorityExplanation:
+        nextStatus === 'RECOVERED'
+          ? 'Verified recovered or closed with resolution.'
+          : record.priorityExplanation,
+      nextAction: computedNextAction,
       nextFollowUpDate: details.promisedDate || record.nextFollowUpDate,
+      lastContactDate:
+        actionType === 'CONTACT_ATTEMPT' ||
+        actionType === 'PAYMENT_PROMISED' ||
+        actionType === 'PARTIAL_PAYMENT' ||
+        actionType === 'FULL_RECOVERY'
+          ? todayStr
+          : record.lastContactDate,
+      resolutionDate:
+        nextStatus === 'RECOVERED' ? record.resolutionDate || todayStr : record.resolutionDate,
       resolutionEvidence: details.replacementRef || record.resolutionEvidence,
+      recoveryNotes: cleanNotes,
       updatedAt: new Date().toISOString(),
       updatedBy: currentUser.displayName,
     };
 
-    await addRecoveryAction(
+    const result = await addRecoveryAction(
       {
         chequeId: record.id,
         cxNumber: record.cxNumber,
         actionType,
         officerName: currentUser.displayName,
         officerId: currentUser.uid,
-        notes,
+        notes: cleanNotes,
         promisedDate: details.promisedDate,
-        promisedAmount: details.promisedAmount,
-        recoveredAmount: details.recoveredAmount,
+        promisedAmount: promisedAmt,
+        recoveredAmount: recoveredDelta,
         replacementChequeRef: details.replacementRef,
         newStatus: nextStatus,
         createdBy: currentUser.displayName,
@@ -558,9 +622,16 @@ export default function App() {
       currentUser
     );
 
+    if (Array.isArray(result.chequeRecords)) {
+      setRecords(result.chequeRecords);
+    }
+    if (Array.isArray(result.recoveryActions)) {
+      setRecoveryActions(result.recoveryActions);
+    }
     await refreshAllData();
+
     if (selectedRecord && selectedRecord.id === record.id) {
-      setSelectedRecord(updatedCheque);
+      setSelectedRecord(result.updatedCheque || updatedCheque);
     }
   };
 
@@ -918,6 +989,7 @@ export default function App() {
                 canAccessTab(currentUser.role, 'recovery-actions') && (
                   <RecoveryActionCentre
                     records={filteredRecords}
+                    recoveryActions={recoveryActions}
                     onSelectRecord={(rec) => setSelectedRecord(rec)}
                     onLogAction={handleLogRecoveryAction}
                     currentUser={currentUser}

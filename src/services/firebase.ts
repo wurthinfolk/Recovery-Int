@@ -205,9 +205,13 @@ export async function addRecoveryAction(
   action: Omit<RecoveryAction, 'id' | 'createdAt'>,
   updatedCheque: ChequeRecord,
   _currentUser: UserProfile
-): Promise<RecoveryAction> {
-  const res = await apiLogRecoveryAction(action, updatedCheque);
-  return res.action;
+): Promise<{
+  action: RecoveryAction;
+  updatedCheque: ChequeRecord;
+  chequeRecords: ChequeRecord[];
+  recoveryActions?: RecoveryAction[];
+}> {
+  return apiLogRecoveryAction(action, updatedCheque);
 }
 
 export async function getRecoveryActions(chequeId?: string): Promise<RecoveryAction[]> {

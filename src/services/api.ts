@@ -343,14 +343,22 @@ export async function apiSaveBatchCheques(
 export async function apiLogRecoveryAction(
   action: Omit<RecoveryAction, 'id' | 'createdAt'>,
   updatedCheque: ChequeRecord
-): Promise<{ action: RecoveryAction; chequeRecords: ChequeRecord[] }> {
-  return requestJson<{ ok: boolean; action: RecoveryAction; chequeRecords: ChequeRecord[] }>(
-    '/api/data/recovery-actions',
-    {
-      method: 'POST',
-      body: JSON.stringify({ action, updatedCheque }),
-    }
-  );
+): Promise<{
+  action: RecoveryAction;
+  updatedCheque: ChequeRecord;
+  chequeRecords: ChequeRecord[];
+  recoveryActions?: RecoveryAction[];
+}> {
+  return requestJson<{
+    ok: boolean;
+    action: RecoveryAction;
+    updatedCheque: ChequeRecord;
+    chequeRecords: ChequeRecord[];
+    recoveryActions?: RecoveryAction[];
+  }>('/api/data/recovery-actions', {
+    method: 'POST',
+    body: JSON.stringify({ action, updatedCheque }),
+  });
 }
 
 export async function apiSaveAdmBatch(

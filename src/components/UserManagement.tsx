@@ -799,6 +799,8 @@ export const UserManagement: React.FC<UserManagementProps> = ({
                   <div className="relative">
                     <input
                       type={showTempPw ? 'text' : 'password'}
+                      name="new-user-temp-password"
+                      autoComplete="new-password"
                       required
                       value={temporaryPassword}
                       onChange={(e) => setTemporaryPassword(e.target.value)}
@@ -936,6 +938,8 @@ export const UserManagement: React.FC<UserManagementProps> = ({
                 <div className="relative">
                   <input
                     type={resetShowPw ? 'text' : 'password'}
+                    name="admin-reset-temp-password"
+                    autoComplete="new-password"
                     required
                     value={resetTempPassword}
                     onChange={(e) => setResetTempPassword(e.target.value)}

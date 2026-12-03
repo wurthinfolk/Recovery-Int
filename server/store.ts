@@ -204,10 +204,28 @@ export function loadStore(): ServerStoreState {
 export function saveStore(state: ServerStoreState): void {
   ensureDataDir();
   state.meta.updatedAt = new Date().toISOString();
+  const serialized = JSON.stringify(state);
   const tmpFile = `${STORE_FILE}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(state), { mode: 0o600 });
+  fs.writeFileSync(tmpFile, serialized, { mode: 0o600 });
   fs.renameSync(tmpFile, STORE_FILE);
   cachedState = state;
+
+  // Keep workspace .data/wurth-store.json synchronized whenever September@2026 is the active store
+  const sepStorePath = path.resolve(process.cwd(), 'September@2026', 'wurth-store.json');
+  const dotDataDir = path.resolve(process.cwd(), '.data');
+  const dotStorePath = path.join(dotDataDir, 'wurth-store.json');
+  if (path.resolve(STORE_FILE) === sepStorePath && path.resolve(STORE_FILE) !== dotStorePath) {
+    try {
+      if (!fs.existsSync(dotDataDir)) {
+        fs.mkdirSync(dotDataDir, { recursive: true, mode: 0o700 });
+      }
+      const dotTmp = `${dotStorePath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(dotTmp, serialized, { mode: 0o600 });
+      fs.renameSync(dotTmp, dotStorePath);
+    } catch (err) {
+      console.warn('Unable to mirror store to .data/wurth-store.json:', err);
+    }
+  }
 }
 
 export function resetInMemoryStoreCache(): void {
@@ -539,6 +557,15 @@ export function recordFailedLoginAttempt(key: string): void {
 
 export function clearFailedLoginAttempts(key: string): void {
   loginAttempts.delete(key);
+}
+
+export function clearFailedLoginAttemptsForUsername(usernameLower: string): void {
+  const suffix = `::${usernameLower}`;
+  for (const k of loginAttempts.keys()) {
+    if (k.endsWith(suffix)) {
+      loginAttempts.delete(k);
+    }
+  }
 }
 
 // ============================================================
