@@ -3,7 +3,7 @@
  * Main Enterprise Application Container (Authenticated & Role-Scoped)
  */
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useMemo, useCallback } from 'react';
 import {
   ChequeRecord,
   FilterState,
@@ -26,8 +26,6 @@ import {
   aggregateCustomerIntelligence,
   aggregateAdmIntelligence,
   aggregateReasonIntelligence,
-  aggregateTeamIntelligence,
-  aggregateDivisionHeadIntelligence,
   analyzeHistoricalLinkage,
   DEFAULT_CONFIG,
 } from './services/analytics';
@@ -77,24 +75,61 @@ import { WurthLogo } from './components/WurthLogo';
 import { LoginScreen } from './components/LoginScreen';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { AccessDeniedView } from './components/AccessDeniedView';
-import { UserManagement } from './components/UserManagement';
-import { ExecutiveDashboard } from './components/ExecutiveDashboard';
-import { ChequeRegister } from './components/ChequeRegister';
-import { AddChequeForm } from './components/AddChequeForm';
-import { CustomerIntelligence } from './components/CustomerIntelligence';
-import { AdmPerformance } from './components/AdmPerformance';
-import { TeamDashboard } from './components/TeamDashboard';
-import { DivisionHeadDashboard } from './components/DivisionHeadDashboard';
-import { OrganizationManagement, OrgSubTab } from './components/OrganizationManagement';
-import { ReturnReasonAnalysis } from './components/ReturnReasonAnalysis';
-import { RecoveryActionCentre } from './components/RecoveryActionCentre';
-import { TrendsAndAnomalies } from './components/TrendsAndAnomalies';
-import { ReportsAndExports } from './components/ReportsAndExports';
-import { DataImport, ImportMode } from './components/DataImport';
-import { AuditLogView } from './components/AuditLogView';
-import { SettingsAndAccessControl } from './components/SettingsAndAccessControl';
+import type { OrgSubTab } from './components/OrganizationManagement';
+import type { ImportMode } from './components/DataImport';
 import { DataQualityMonitorModal, auditDataQuality } from './components/DataQualityMonitorModal';
 import { ChequeDetailModal } from './components/ChequeDetailModal';
+
+const UserManagement = lazy(() =>
+  import('./components/UserManagement').then((m) => ({ default: m.UserManagement }))
+);
+const ExecutiveDashboard = lazy(() =>
+  import('./components/ExecutiveDashboard').then((m) => ({ default: m.ExecutiveDashboard }))
+);
+const ChequeRegister = lazy(() =>
+  import('./components/ChequeRegister').then((m) => ({ default: m.ChequeRegister }))
+);
+const AddChequeForm = lazy(() =>
+  import('./components/AddChequeForm').then((m) => ({ default: m.AddChequeForm }))
+);
+const CustomerIntelligence = lazy(() =>
+  import('./components/CustomerIntelligence').then((m) => ({ default: m.CustomerIntelligence }))
+);
+const AdmPerformance = lazy(() =>
+  import('./components/AdmPerformance').then((m) => ({ default: m.AdmPerformance }))
+);
+const TeamDashboard = lazy(() =>
+  import('./components/TeamDashboard').then((m) => ({ default: m.TeamDashboard }))
+);
+const DivisionHeadDashboard = lazy(() =>
+  import('./components/DivisionHeadDashboard').then((m) => ({ default: m.DivisionHeadDashboard }))
+);
+const OrganizationManagement = lazy(() =>
+  import('./components/OrganizationManagement').then((m) => ({ default: m.OrganizationManagement }))
+);
+const ReturnReasonAnalysis = lazy(() =>
+  import('./components/ReturnReasonAnalysis').then((m) => ({ default: m.ReturnReasonAnalysis }))
+);
+const RecoveryActionCentre = lazy(() =>
+  import('./components/RecoveryActionCentre').then((m) => ({ default: m.RecoveryActionCentre }))
+);
+const TrendsAndAnomalies = lazy(() =>
+  import('./components/TrendsAndAnomalies').then((m) => ({ default: m.TrendsAndAnomalies }))
+);
+const ReportsAndExports = lazy(() =>
+  import('./components/ReportsAndExports').then((m) => ({ default: m.ReportsAndExports }))
+);
+const DataImport = lazy(() =>
+  import('./components/DataImport').then((m) => ({ default: m.DataImport }))
+);
+const AuditLogView = lazy(() =>
+  import('./components/AuditLogView').then((m) => ({ default: m.AuditLogView }))
+);
+const SettingsAndAccessControl = lazy(() =>
+  import('./components/SettingsAndAccessControl').then((m) => ({
+    default: m.SettingsAndAccessControl,
+  }))
+);
 
 const INITIAL_FILTERS: FilterState = {
   dateBasis: 'datePosted',
@@ -385,21 +420,6 @@ export default function App() {
     return aggregateAdmIntelligence(filteredRecords, admsMaster, customersMaster);
   }, [filteredRecords, admsMaster, customersMaster]);
 
-  const teamIntelligence = useMemo(() => {
-    return aggregateTeamIntelligence(filteredRecords, customersMaster, admsMaster, teams, config);
-  }, [filteredRecords, customersMaster, admsMaster, teams, config]);
-
-  const divisionHeadIntelligence = useMemo(() => {
-    return aggregateDivisionHeadIntelligence(
-      filteredRecords,
-      customersMaster,
-      admsMaster,
-      teams,
-      divisionHeads,
-      config
-    );
-  }, [filteredRecords, customersMaster, admsMaster, teams, divisionHeads, config]);
-
   const historicalAudit = useMemo(() => {
     return analyzeHistoricalLinkage(records, customersMaster, admsMaster);
   }, [records, customersMaster, admsMaster]);
@@ -473,37 +493,70 @@ export default function App() {
     await refreshAllData();
   };
 
+  const upsertList = <T extends { id: string }>(list: T[], items: T[]): T[] => {
+    if (items.length === 0) return list;
+    const byId = new Map(items.map((item) => [item.id, item]));
+    const next = list.map((existing) => byId.get(existing.id) || existing);
+    const existingIds = new Set(list.map((existing) => existing.id));
+    const added = items.filter((item) => !existingIds.has(item.id));
+    return added.length > 0 ? [...added, ...next] : next;
+  };
+
   const handleMapCustomerToAdm = async (
     customer: CustomerMasterRecord,
     adm: AdmMasterRecord
   ) => {
     if (!currentUser) return;
-    await mapCustomerToAdmMaster(customer, adm, currentUser);
-    await refreshAllData();
+    const res = await mapCustomerToAdmMaster(customer, adm, currentUser);
+    setCustomersMaster((prev) => upsertList(prev, [res.customer]));
+    setBenchmarks(res.benchmarks);
   };
 
   const handleSaveDivisionHead = async (input: SaveDivisionHeadInput) => {
     if (!currentUser) return;
-    await saveDivisionHeadMaster(input, currentUser);
-    await refreshAllData();
+    const res = await saveDivisionHeadMaster(input, currentUser);
+    setDivisionHeads(res.divisionHeads);
+    if (res.updatedTeams.length > 0) {
+      setTeams((prev) => upsertList(prev, res.updatedTeams));
+    }
+    if (res.updatedAdms.length > 0) {
+      setAdmsMaster((prev) => upsertList(prev, res.updatedAdms));
+    }
+    if (res.updatedCustomers.length > 0) {
+      setCustomersMaster((prev) => upsertList(prev, res.updatedCustomers));
+    }
+    setBenchmarks(res.benchmarks);
   };
 
   const handleSaveTeam = async (input: SaveTeamInput) => {
     if (!currentUser) return;
-    await saveTeamMaster(input, currentUser);
-    await refreshAllData();
+    const res = await saveTeamMaster(input, currentUser);
+    setTeams((prev) => upsertList(prev, [res.team]));
+    setDivisionHeads(res.divisionHeads);
+    if (res.updatedAdms.length > 0) {
+      setAdmsMaster((prev) => upsertList(prev, res.updatedAdms));
+    }
+    if (res.updatedCustomers.length > 0) {
+      setCustomersMaster((prev) => upsertList(prev, res.updatedCustomers));
+    }
+    setBenchmarks(res.benchmarks);
   };
 
   const handleSaveAdm = async (input: SaveAdmInput) => {
     if (!currentUser) return;
-    await saveAdmMaster(input, currentUser);
-    await refreshAllData();
+    const res = await saveAdmMaster(input, currentUser);
+    setAdmsMaster((prev) => upsertList(prev, [res.adm]));
+    if (res.updatedCustomers.length > 0) {
+      setCustomersMaster((prev) => upsertList(prev, res.updatedCustomers));
+    }
+    setBenchmarks(res.benchmarks);
   };
 
   const handleSaveCustomer = async (input: SaveCustomerInput) => {
     if (!currentUser) return;
-    await saveCustomerMaster(input, currentUser);
-    await refreshAllData();
+    const res = await saveCustomerMaster(input, currentUser);
+    setCustomersMaster((prev) => upsertList(prev, [res.customer]));
+    setBenchmarks(res.benchmarks);
   };
 
   const handleLogRecoveryAction = async (
@@ -622,17 +675,27 @@ export default function App() {
       currentUser
     );
 
+    const nextCheque = result.updatedCheque || updatedCheque;
     if (Array.isArray(result.chequeRecords)) {
       setRecords(result.chequeRecords);
+    } else {
+      setRecords((prev) => upsertList(prev, [nextCheque]));
     }
+
     if (Array.isArray(result.recoveryActions)) {
       setRecoveryActions(result.recoveryActions);
+    } else if (result.action) {
+      setRecoveryActions((prev) => [result.action, ...prev]);
     }
-    await refreshAllData();
 
-    if (selectedRecord && selectedRecord.id === record.id) {
-      setSelectedRecord(result.updatedCheque || updatedCheque);
-    }
+    setSelectedRecord((prev) => (prev && prev.id === record.id ? nextCheque : prev));
+
+    // Refresh cross-team benchmarks non-blocking without re-downloading full 7.4MB bootstrap
+    apiGetCrossTeamBenchmarks()
+      .then((b) => setBenchmarks(b))
+      .catch(() => {});
+
+    return result.action;
   };
 
   const handleResetDataset = async (loadSample: boolean) => {
@@ -671,39 +734,77 @@ export default function App() {
   };
 
   // Cross-view Drilldowns
-  const handleCustomerDrilldown = (cxNumber: string) => {
+  const handleCustomerDrilldown = (cxNumber: string, onlyOutstanding?: boolean) => {
     if (!currentUser) return;
-    handleUpdateFilters({ cxNumber });
+    handleUpdateFilters({
+      cxNumber,
+      admCode: '',
+      teamId: '',
+      division: '',
+      divisionHeadId: '',
+      recoveryStatus: onlyOutstanding ? 'OUTSTANDING' : '',
+    });
     navigateWithRbac('cheque-register', currentUser, false);
   };
 
-  const handleAdmDrilldown = (admCode: string) => {
+  const handleAdmDrilldown = (admCode: string, onlyOutstanding?: boolean) => {
     if (!currentUser) return;
-    handleUpdateFilters({ admCode });
+    handleUpdateFilters({
+      admCode,
+      cxNumber: '',
+      teamId: '',
+      division: '',
+      divisionHeadId: '',
+      recoveryStatus: onlyOutstanding ? 'OUTSTANDING' : '',
+    });
     navigateWithRbac('cheque-register', currentUser, false);
   };
 
-  const handleTeamDrilldown = (teamId: string) => {
+  const handleTeamDrilldown = (teamId: string, onlyOutstanding?: boolean) => {
     if (!currentUser) return;
-    handleUpdateFilters({ teamId });
+    handleUpdateFilters({
+      teamId,
+      division: '',
+      divisionHeadId: '',
+      cxNumber: '',
+      admCode: '',
+      recoveryStatus: onlyOutstanding ? 'OUTSTANDING' : '',
+    });
     navigateWithRbac('cheque-register', currentUser, false);
   };
 
-  const handleDivisionHeadDrilldown = (divisionHeadId: string) => {
+  const handleDivisionHeadDrilldown = (divisionHeadId: string, onlyOutstanding?: boolean) => {
     if (!currentUser) return;
-    handleUpdateFilters({ divisionHeadId });
+    handleUpdateFilters({
+      divisionHeadId,
+      division: '',
+      teamId: '',
+      cxNumber: '',
+      admCode: '',
+      recoveryStatus: onlyOutstanding ? 'OUTSTANDING' : '',
+    });
     navigateWithRbac('cheque-register', currentUser, false);
   };
 
-  const handleDivisionDrilldown = (division: string) => {
+  const handleDivisionDrilldown = (division: string, onlyOutstanding?: boolean) => {
     if (!currentUser) return;
-    handleUpdateFilters({ division });
-    navigateWithRbac('team-dashboard', currentUser, false);
+    handleUpdateFilters({
+      division,
+      divisionHeadId: '',
+      teamId: '',
+      cxNumber: '',
+      admCode: '',
+      recoveryStatus: onlyOutstanding ? 'OUTSTANDING' : '',
+    });
+    navigateWithRbac('cheque-register', currentUser, false);
   };
 
-  const handleReasonDrilldown = (reason: string) => {
+  const handleReasonDrilldown = (reason: string, onlyOutstanding?: boolean) => {
     if (!currentUser) return;
-    handleUpdateFilters({ returnReason: reason });
+    handleUpdateFilters({
+      returnReason: reason,
+      recoveryStatus: onlyOutstanding ? 'OUTSTANDING' : '',
+    });
     navigateWithRbac('cheque-register', currentUser, false);
   };
 
@@ -794,7 +895,13 @@ export default function App() {
               onReturnToDashboard={(tab) => navigateWithRbac(tab, currentUser, false)}
             />
           ) : (
-            <>
+            <Suspense
+              fallback={
+                <div className="h-48 flex items-center justify-center text-xs text-slate-500">
+                  Loading workspace module...
+                </div>
+              }
+            >
               {/* Tab 1: Executive Dashboard */}
               {activeTab === 'executive-dashboard' &&
                 !editingRecord &&
@@ -895,8 +1002,8 @@ export default function App() {
                 !editingRecord &&
                 canAccessTab(currentUser.role, 'adm-performance') && (
                   <AdmPerformance
-                    adms={admIntelligence}
-                    allRecords={records}
+                    allRecords={filteredRecords}
+                    admsMaster={admsMaster}
                     customersMaster={customersMaster}
                     onSelectCheque={(rec) => setSelectedRecord(rec)}
                     onFilterByAdm={handleAdmDrilldown}
@@ -908,10 +1015,11 @@ export default function App() {
                 !editingRecord &&
                 canAccessTab(currentUser.role, 'team-dashboard') && (
                   <TeamDashboard
-                    teams={teamIntelligence}
                     admsMaster={admsMaster}
                     customersMaster={customersMaster}
+                    teamsMaster={teams}
                     allRecords={filteredRecords}
+                    config={config}
                     dateBasis={filters.dateBasis}
                     onFilterByTeam={handleTeamDrilldown}
                     onFilterByAdm={handleAdmDrilldown}
@@ -926,13 +1034,12 @@ export default function App() {
                 canAccessTab(currentUser.role, 'division-head-dashboard') && (
                   <DivisionHeadDashboard
                     currentUser={currentUser}
-                    divisionHeads={divisionHeadIntelligence}
-                    teams={teamIntelligence}
-                    adms={admIntelligence}
-                    customers={customerIntelligence}
+                    divisionHeadsMaster={divisionHeads}
+                    teamsMaster={teams}
                     admsMaster={admsMaster}
                     customersMaster={customersMaster}
                     allRecords={filteredRecords}
+                    config={config}
                     dateBasis={filters.dateBasis}
                     benchmarks={benchmarks}
                     onFilterByDivisionHead={handleDivisionHeadDrilldown}
@@ -940,6 +1047,14 @@ export default function App() {
                     onFilterByTeam={handleTeamDrilldown}
                     onFilterByAdm={handleAdmDrilldown}
                     onFilterByCustomer={handleCustomerDrilldown}
+                    onSelectCheque={(rec) => setSelectedRecord(rec)}
+                    onMapCustomerToAdm={handleMapCustomerToAdm}
+                    onSaveAdm={handleSaveAdm}
+                    onSaveCustomer={handleSaveCustomer}
+                    onOpenOrgMapping={(subTab) => {
+                      setOrgInitialSubTab(subTab);
+                      navigateWithRbac('organization-management', currentUser, false);
+                    }}
                   />
                 )}
 
@@ -976,8 +1091,7 @@ export default function App() {
                 !editingRecord &&
                 canAccessTab(currentUser.role, 'reason-analysis') && (
                   <ReturnReasonAnalysis
-                    reasons={reasonIntelligence}
-                    allRecords={records}
+                    records={filteredRecords}
                     onSelectCheque={(rec) => setSelectedRecord(rec)}
                     onFilterByReason={handleReasonDrilldown}
                   />
@@ -1079,7 +1193,7 @@ export default function App() {
                     totalRecordsCount={records.length}
                   />
                 )}
-            </>
+            </Suspense>
           )}
         </main>
       </div>

@@ -56,7 +56,11 @@ export class ApiError extends Error {
   }
 }
 
-async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
+async function requestJson<T>(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 30_000
+): Promise<T> {
   const token = getStoredSessionToken();
   const headers: Record<string, string> = {
     ...(init.body ? { 'Content-Type': 'application/json' } : {}),
@@ -64,11 +68,28 @@ async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
     ...(init.headers as Record<string, string> | undefined),
   };
 
-  const response = await fetch(url, {
-    ...init,
-    credentials: 'include',
-    headers,
-  });
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer =
+    controller && timeoutMs > 0
+      ? setTimeout(() => controller.abort(), timeoutMs)
+      : null;
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...init,
+      credentials: 'include',
+      headers,
+      signal: controller ? controller.signal : init.signal,
+    });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new ApiError(408, 'Request timed out while saving to the server. Please try again.');
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 
   if (response.status === 401) {
     setStoredSessionToken(null);
@@ -367,20 +388,28 @@ export async function apiSaveAdmBatch(
   divisionHeads: DivisionHeadMaster[],
   batch: ImportBatch
 ): Promise<void> {
-  await requestJson<{ ok: boolean }>('/api/data/org/adm-batch', {
-    method: 'POST',
-    body: JSON.stringify({ adms, teams, divisionHeads, batch }),
-  });
+  await requestJson<{ ok: boolean }>(
+    '/api/data/org/adm-batch',
+    {
+      method: 'POST',
+      body: JSON.stringify({ adms, teams, divisionHeads, batch }),
+    },
+    90_000
+  );
 }
 
 export async function apiSaveCustomerBatch(
   customers: CustomerMasterRecord[],
   batch: ImportBatch
 ): Promise<void> {
-  await requestJson<{ ok: boolean }>('/api/data/org/customer-batch', {
-    method: 'POST',
-    body: JSON.stringify({ customers, batch }),
-  });
+  await requestJson<{ ok: boolean }>(
+    '/api/data/org/customer-batch',
+    {
+      method: 'POST',
+      body: JSON.stringify({ customers, batch }),
+    },
+    90_000
+  );
 }
 
 export async function apiSyncOrgMaster(payload: {
@@ -393,8 +422,92 @@ export async function apiSyncOrgMaster(payload: {
   operation?: AuditOperation;
   auditDetail?: string;
 }): Promise<void> {
-  await requestJson<{ ok: boolean }>('/api/data/org/sync', {
-    method: 'PUT',
+  await requestJson<{ ok: boolean }>(
+    '/api/data/org/sync',
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    },
+    90_000
+  );
+}
+
+export async function apiMapSingleCustomer(payload: {
+  id?: string;
+  existingId?: string;
+  customerId: string;
+  customerName: string;
+  admId?: string;
+  customerPhone?: string;
+  customerStatus?: CustomerMasterRecord['customerStatus'];
+  assignmentEffectiveDate?: string;
+  reason?: string;
+}): Promise<{
+  customer: CustomerMasterRecord;
+  benchmarks: CrossTeamBenchmarkSummary;
+}> {
+  return requestJson('/api/data/org/customer-map', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function apiSaveSingleAdm(payload: {
+  id?: string;
+  empId: string;
+  admNumber: string;
+  salesRepName: string;
+  teamId: string;
+  employeeStatus: 'ACTIVE' | 'INACTIVE';
+  mobileNo?: string;
+  email?: string;
+  verificationStatus?: 'VERIFIED' | 'NEEDS_VERIFICATION';
+  verificationReason?: string;
+}): Promise<{
+  adm: AdmMasterRecord;
+  updatedCustomers: CustomerMasterRecord[];
+  benchmarks: CrossTeamBenchmarkSummary;
+}> {
+  return requestJson('/api/data/org/adm', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function apiSaveSingleTeam(payload: {
+  id?: string;
+  teamName: string;
+  division: string;
+  divisionHeadId: string;
+}): Promise<{
+  team: TeamMaster;
+  divisionHeads: DivisionHeadMaster[];
+  updatedAdms: AdmMasterRecord[];
+  updatedCustomers: CustomerMasterRecord[];
+  benchmarks: CrossTeamBenchmarkSummary;
+}> {
+  return requestJson('/api/data/org/team', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function apiSaveSingleDivisionHead(payload: {
+  id?: string;
+  name: string;
+  divisions: string[];
+  verificationStatus?: 'VERIFIED' | 'NEEDS_VERIFICATION';
+  verificationReason?: string;
+}): Promise<{
+  divisionHead: DivisionHeadMaster;
+  divisionHeads: DivisionHeadMaster[];
+  updatedTeams: TeamMaster[];
+  updatedAdms: AdmMasterRecord[];
+  updatedCustomers: CustomerMasterRecord[];
+  benchmarks: CrossTeamBenchmarkSummary;
+}> {
+  return requestJson('/api/data/org/division-head', {
+    method: 'POST',
     body: JSON.stringify(payload),
   });
 }
@@ -408,10 +521,14 @@ export async function apiMigrateLocalBrowserData(payload: {
   actions: RecoveryAction[];
   batches: ImportBatch[];
 }): Promise<number> {
-  const data = await requestJson<{ ok: boolean; migratedCount: number }>('/api/data/migrate-local', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  const data = await requestJson<{ ok: boolean; migratedCount: number }>(
+    '/api/data/migrate-local',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    90_000
+  );
   return data.migratedCount;
 }
 

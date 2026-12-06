@@ -8,7 +8,38 @@ export default defineConfig(() => {
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
+      },
+    },
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-xlsx',
+                test: /node_modules\/xlsx\//,
+              },
+              {
+                name: 'vendor-charts',
+                test: /node_modules\/(recharts|d3-|victory-|decimal\.js-light|@reduxjs\/toolkit|redux|immer|reselect)/,
+              },
+              {
+                name: 'vendor-react',
+                test: /node_modules\/(react|react-dom|scheduler)\//,
+              },
+              {
+                name: 'vendor-ui',
+                test: /node_modules\/(lucide-react|motion|framer-motion)\//,
+              },
+              {
+                name: 'vendor-misc',
+                test: /node_modules\//,
+                maxSize: 400000,
+              },
+            ],
+          },
+        },
       },
     },
     server: {

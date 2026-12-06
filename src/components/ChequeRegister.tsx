@@ -142,6 +142,7 @@ export const ChequeRegister: React.FC<ChequeRegisterProps> = ({
             className="text-xs py-1.5 px-2 bg-slate-50 border border-slate-200 rounded-md text-slate-700"
           >
             <option value="">All Recovery Statuses</option>
+            <option value="OUTSTANDING">Outstanding (Unrecovered)</option>
             <option value="NEW">New</option>
             <option value="UNDER_INVESTIGATION">Under Investigation</option>
             <option value="CONTACT_REQUIRED">Contact Required</option>
@@ -186,6 +187,71 @@ export const ChequeRegister: React.FC<ChequeRegisterProps> = ({
           )}
         </div>
       </div>
+
+      {(filters.division ||
+        filters.divisionHeadId ||
+        filters.teamId ||
+        filters.cxNumber ||
+        filters.admCode ||
+        filters.returnReason) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
+          <div className="flex flex-wrap items-center gap-2">
+            <Filter className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+            <span className="font-semibold">Active Scope Filter:</span>
+            {filters.division && (
+              <span className="px-2 py-0.5 rounded bg-white border border-amber-300 font-mono text-[11px]">
+                Division: {filters.division}
+              </span>
+            )}
+            {filters.divisionHeadId && (
+              <span className="px-2 py-0.5 rounded bg-white border border-amber-300 font-mono text-[11px]">
+                {filters.divisionHeadId === 'UNMAPPED_HEAD'
+                  ? 'Unmapped Division / Head Cheques'
+                  : `Division Head: ${filters.divisionHeadId}`}
+              </span>
+            )}
+            {filters.teamId && (
+              <span className="px-2 py-0.5 rounded bg-white border border-amber-300 font-mono text-[11px]">
+                {filters.teamId === 'UNMAPPED_TEAM' ? 'Unmapped Team' : `Team: ${filters.teamId}`}
+              </span>
+            )}
+            {filters.admCode && (
+              <span className="px-2 py-0.5 rounded bg-white border border-amber-300 font-mono text-[11px]">
+                ADM: {filters.admCode}
+              </span>
+            )}
+            {filters.cxNumber && (
+              <span className="px-2 py-0.5 rounded bg-white border border-amber-300 font-mono text-[11px]">
+                Customer: {filters.cxNumber}
+              </span>
+            )}
+            {filters.returnReason && (
+              <span className="px-2 py-0.5 rounded bg-white border border-amber-300 font-mono text-[11px]">
+                Reason: {filters.returnReason}
+              </span>
+            )}
+            <span className="text-[11px] text-amber-800">
+              Showing {sortedRecords.length} cheque(s)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onFilterChange({
+                division: '',
+                divisionHeadId: '',
+                teamId: '',
+                cxNumber: '',
+                admCode: '',
+                returnReason: '',
+              })
+            }
+            className="px-2.5 py-1 text-[11px] font-semibold bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded"
+          >
+            Clear Scope Filter
+          </button>
+        </div>
+      )}
 
       {/* High-Density Cheque Register Data Table */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden shadow-2xs">

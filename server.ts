@@ -12,6 +12,7 @@ import type {
   ChequeRecord,
   CustomerMasterRecord,
   DivisionHeadMaster,
+  EmployeeStatus,
   ImportBatch,
   RecoveryAction,
   TeamMaster,
@@ -1214,6 +1215,606 @@ app.put(
     }
     saveStore(state);
     return res.json({ ok: true });
+  }
+);
+
+function normOrgDisplayServer(val: unknown): string {
+  return String(val || '').trim().replace(/\s+/g, ' ');
+}
+
+function normOrgKeyServer(val: unknown): string {
+  return normOrgDisplayServer(val).toLowerCase();
+}
+
+function slugifyOrgServer(val: string): string {
+  return (
+    normOrgKeyServer(val)
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48) || 'unknown'
+  );
+}
+
+app.post(
+  '/api/data/org/customer-map',
+  requireAuth,
+  requirePermission(canManageOrg, 'Map or Save Customer Master'),
+  (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const body = req.body || {};
+    const customerId = normOrgDisplayServer(body.customerId);
+    const customerName = normOrgDisplayServer(body.customerName);
+    const customerPhone = normOrgDisplayServer(body.customerPhone);
+    const admId = normOrgDisplayServer(body.admId);
+    const existingId = normOrgDisplayServer(body.id || body.existingId);
+    const reason = normOrgDisplayServer(body.reason);
+
+    if (!customerId) return res.status(400).json({ error: 'Customer ID is required.' });
+    if (!customerName) return res.status(400).json({ error: 'Customer Name is required.' });
+
+    const state = loadStore();
+    const existing = existingId
+      ? state.customers.find((c) => c.id === existingId)
+      : state.customers.find((c) => normOrgKeyServer(c.customerId) === normOrgKeyServer(customerId));
+
+    const idCollision = state.customers.find(
+      (c) => c.id !== existing?.id && normOrgKeyServer(c.customerId) === normOrgKeyServer(customerId)
+    );
+    if (idCollision) {
+      return res.status(409).json({
+        error: `Customer ID "${customerId}" is already registered to "${idCollision.customerName}".`,
+      });
+    }
+
+    const selectedAdm = admId ? state.adms.find((a) => a.id === admId) : undefined;
+    if (admId && !selectedAdm) {
+      return res.status(404).json({ error: 'Selected ADM# record was not found.' });
+    }
+    if (!selectedAdm && !existing?.requiresAdmMapping) {
+      return res.status(400).json({ error: 'Authoritative ADM# selection is required.' });
+    }
+
+    const now = new Date().toISOString();
+    const effectiveDate =
+      normOrgDisplayServer(body.assignmentEffectiveDate) ||
+      existing?.assignmentEffectiveDate ||
+      now.slice(0, 10);
+    const assignmentHistory = [...(existing?.assignmentHistory || [])];
+
+    if (selectedAdm && existing && normOrgKeyServer(existing.admNumber) !== normOrgKeyServer(selectedAdm.admNumber)) {
+      assignmentHistory.push({
+        changedAt: now,
+        changedBy: actor.displayName,
+        previousAdmNumber: existing.admNumber,
+        newAdmNumber: selectedAdm.admNumber,
+        reason: reason || 'Manual ADM mapping resolution',
+      });
+    } else if (selectedAdm && !existing) {
+      assignmentHistory.push({
+        changedAt: now,
+        changedBy: actor.displayName,
+        newAdmNumber: selectedAdm.admNumber,
+        reason: reason || 'Initial Customer Master creation & ADM mapping',
+      });
+    }
+
+    const requestedStatus = body.customerStatus as CustomerMasterRecord['customerStatus'] | undefined;
+    const derivedStatus: CustomerMasterRecord['customerStatus'] = selectedAdm
+      ? requestedStatus || (selectedAdm.employeeStatus === 'ACTIVE' ? 'ACTIVE' : 'NEEDS_REVIEW')
+      : requestedStatus || existing?.customerStatus || 'UNMAPPED_ADM';
+
+    const saved: CustomerMasterRecord = {
+      id: existing?.id || `CUST-${customerId.replace(/[^a-zA-Z0-9_-]/g, '_')}-${Date.now().toString(36)}`,
+      customerId,
+      customerName,
+      admNumber: selectedAdm ? selectedAdm.admNumber : existing?.admNumber || 'UNMAPPED',
+      admReference: selectedAdm ? selectedAdm.id : existing?.admReference || 'UNMAPPED',
+      salesRepName: selectedAdm ? selectedAdm.salesRepName : existing?.salesRepName || '',
+      uploadedSalesRepName: selectedAdm
+        ? selectedAdm.salesRepName
+        : existing?.uploadedSalesRepName || '',
+      customerPhone: customerPhone || existing?.customerPhone || '',
+      teamId: selectedAdm ? selectedAdm.teamId : existing?.teamId || '',
+      teamName: selectedAdm ? selectedAdm.teamName : existing?.teamName || '',
+      division: selectedAdm ? selectedAdm.division : existing?.division || '',
+      divisionHeadId: selectedAdm ? selectedAdm.divisionHeadId : existing?.divisionHeadId || '',
+      divisionHead: selectedAdm ? selectedAdm.divisionHeadName : existing?.divisionHead || '',
+      customerStatus: derivedStatus,
+      assignmentEffectiveDate: effectiveDate,
+      nameMismatchWarning: selectedAdm ? undefined : existing?.nameMismatchWarning,
+      requiresAdmMapping: selectedAdm ? false : Boolean(existing?.requiresAdmMapping),
+      assignmentHistory: assignmentHistory.length > 0 ? assignmentHistory : undefined,
+      createdAt: existing?.createdAt || now,
+      createdBy: existing?.createdBy || actor.displayName,
+      updatedAt: now,
+      updatedBy: actor.displayName,
+      batchId: existing?.batchId,
+    };
+
+    if (existing) {
+      state.customers = state.customers.map((c) => (c.id === saved.id ? saved : c));
+    } else {
+      state.customers.unshift(saved);
+    }
+    state.meta.sampleDismissed = true;
+    state.chequeRecords = state.chequeRecords.filter((r) => !r.isSample);
+
+    appendServerAuditLog(state, {
+      recordId: saved.id,
+      recordType: 'CUSTOMER_MASTER',
+      operation: existing ? 'ASSIGNMENT' : 'CREATE',
+      actor: actor.displayName,
+      actorUsername: actor.username,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      details: `${existing ? 'Mapped/Updated' : 'Created'} Customer ${saved.customerId} (${saved.customerName}) -> ADM# ${saved.admNumber}${selectedAdm ? ` (${selectedAdm.salesRepName}, Team: ${selectedAdm.teamName}, Division: ${selectedAdm.division})` : ''}.`,
+    });
+
+    saveStore(state);
+    return res.json({
+      ok: true,
+      customer: saved,
+      benchmarks: computeCrossTeamBenchmarksForUser(actor, state),
+    });
+  }
+);
+
+app.post(
+  '/api/data/org/adm',
+  requireAuth,
+  requirePermission(canManageOrg, 'Save ADM Master'),
+  (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const body = req.body || {};
+    const existingId = normOrgDisplayServer(body.id);
+    const empId = normOrgDisplayServer(body.empId);
+    const admNumber = normOrgDisplayServer(body.admNumber);
+    const salesRepName = normOrgDisplayServer(body.salesRepName);
+    const teamId = normOrgDisplayServer(body.teamId);
+    const employeeStatus = (body.employeeStatus === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE') as EmployeeStatus;
+    const mobileNo = normOrgDisplayServer(body.mobileNo);
+    const email = normOrgDisplayServer(body.email);
+    const verificationStatus =
+      body.verificationStatus === 'NEEDS_VERIFICATION' ? 'NEEDS_VERIFICATION' : 'VERIFIED';
+    const verificationReason =
+      verificationStatus === 'NEEDS_VERIFICATION'
+        ? normOrgDisplayServer(body.verificationReason) || 'Flagged for manual verification'
+        : undefined;
+
+    if (!empId) return res.status(400).json({ error: 'Emp ID is required.' });
+    if (!admNumber) return res.status(400).json({ error: 'ADM# is required.' });
+    if (!salesRepName) return res.status(400).json({ error: 'Sales Rep. Name is required.' });
+    if (!teamId) return res.status(400).json({ error: 'Assigned Team is required.' });
+
+    const state = loadStore();
+    const team = state.teams.find((t) => t.id === teamId);
+    if (!team) return res.status(404).json({ error: 'Selected Team record was not found.' });
+
+    const existing = existingId ? state.adms.find((a) => a.id === existingId) : undefined;
+    const admCollision = state.adms.find(
+      (a) => a.id !== existing?.id && normOrgKeyServer(a.admNumber) === normOrgKeyServer(admNumber)
+    );
+    if (admCollision) {
+      return res.status(409).json({
+        error: `ADM# "${admNumber}" is already assigned to ${admCollision.salesRepName} (Emp ID: ${admCollision.empId}).`,
+      });
+    }
+
+    const empCollision = state.adms.find(
+      (a) => a.id !== existing?.id && normOrgKeyServer(a.empId) === normOrgKeyServer(empId)
+    );
+    if (empCollision) {
+      return res.status(409).json({
+        error: `Emp ID "${empId}" is already assigned to ${empCollision.salesRepName} (ADM#: ${empCollision.admNumber}).`,
+      });
+    }
+
+    const now = new Date().toISOString();
+    const assignmentHistory = [...(existing?.assignmentHistory || [])];
+    if (
+      existing &&
+      (existing.teamId !== team.id ||
+        normOrgKeyServer(existing.division) !== normOrgKeyServer(team.division) ||
+        existing.divisionHeadId !== team.divisionHeadId)
+    ) {
+      assignmentHistory.push({
+        changedAt: now,
+        changedBy: actor.displayName,
+        previousTeamId: existing.teamId,
+        previousTeamName: existing.teamName,
+        previousDivision: existing.division,
+        previousDivisionHeadName: existing.divisionHeadName,
+        newTeamId: team.id,
+        newTeamName: team.teamName,
+        newDivision: team.division,
+        newDivisionHeadName: team.divisionHeadName,
+      });
+    }
+
+    const saved: AdmMasterRecord = {
+      id: existing?.id || `ADM-${admNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}-${Date.now().toString(36)}`,
+      empId,
+      admNumber,
+      salesRepName,
+      teamId: team.id,
+      teamName: team.teamName,
+      division: team.division,
+      divisionHeadId: team.divisionHeadId,
+      divisionHeadName: team.divisionHeadName,
+      employeeStatus,
+      rawEmployeeStatus: employeeStatus === 'ACTIVE' ? 'Active' : 'Inactive',
+      mobileNo,
+      email,
+      verificationStatus,
+      verificationReason,
+      assignmentHistory: assignmentHistory.length > 0 ? assignmentHistory : undefined,
+      createdAt: existing?.createdAt || now,
+      createdBy: existing?.createdBy || actor.displayName,
+      updatedAt: now,
+      updatedBy: actor.displayName,
+      batchId: existing?.batchId,
+    };
+
+    if (existing) {
+      state.adms = state.adms.map((a) => (a.id === saved.id ? saved : a));
+    } else {
+      state.adms.unshift(saved);
+    }
+
+    const updatedCustomers: CustomerMasterRecord[] = [];
+    state.customers = state.customers.map((c) => {
+      const matchesRef = c.admReference === saved.id;
+      const matchesOldNum =
+        existing && !c.requiresAdmMapping && normOrgKeyServer(c.admNumber) === normOrgKeyServer(existing.admNumber);
+      const matchesNewNum = normOrgKeyServer(c.admNumber) === normOrgKeyServer(saved.admNumber);
+      if (matchesRef || matchesOldNum || matchesNewNum) {
+        const nextStatus: CustomerMasterRecord['customerStatus'] =
+          c.customerStatus === 'INACTIVE'
+            ? 'INACTIVE'
+            : saved.employeeStatus === 'ACTIVE'
+              ? 'ACTIVE'
+              : 'NEEDS_REVIEW';
+        const nextCust: CustomerMasterRecord = {
+          ...c,
+          admNumber: saved.admNumber,
+          admReference: saved.id,
+          salesRepName: saved.salesRepName,
+          teamId: saved.teamId,
+          teamName: saved.teamName,
+          division: saved.division,
+          divisionHeadId: saved.divisionHeadId,
+          divisionHead: saved.divisionHeadName,
+          customerStatus: nextStatus,
+          requiresAdmMapping: false,
+          nameMismatchWarning: undefined,
+          updatedAt: now,
+          updatedBy: actor.displayName,
+        };
+        updatedCustomers.push(nextCust);
+        return nextCust;
+      }
+      return c;
+    });
+
+    state.meta.sampleDismissed = true;
+    state.chequeRecords = state.chequeRecords.filter((r) => !r.isSample);
+
+    appendServerAuditLog(state, {
+      recordId: saved.id,
+      recordType: 'ADM_MASTER',
+      operation: existing ? 'UPDATE' : 'CREATE',
+      actor: actor.displayName,
+      actorUsername: actor.username,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      details: `${existing ? 'Updated' : 'Created'} ADM# ${saved.admNumber} (${saved.salesRepName}, Emp ID: ${saved.empId}, Team: ${saved.teamName}, Division: ${saved.division}).`,
+    });
+
+    saveStore(state);
+    return res.json({
+      ok: true,
+      adm: saved,
+      updatedCustomers,
+      benchmarks: computeCrossTeamBenchmarksForUser(actor, state),
+    });
+  }
+);
+
+app.post(
+  '/api/data/org/team',
+  requireAuth,
+  requirePermission(canManageOrg, 'Save Team Master'),
+  (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const body = req.body || {};
+    const existingId = normOrgDisplayServer(body.id);
+    const teamName = normOrgDisplayServer(body.teamName);
+    const division = normOrgDisplayServer(body.division);
+    const divisionHeadId = normOrgDisplayServer(body.divisionHeadId);
+
+    if (!teamName) return res.status(400).json({ error: 'Team Name is required.' });
+    if (!division) return res.status(400).json({ error: 'Division Name is required.' });
+    if (!divisionHeadId) return res.status(400).json({ error: 'Division Head selection is required.' });
+
+    const state = loadStore();
+    const head = state.divisionHeads.find((h) => h.id === divisionHeadId);
+    if (!head) return res.status(404).json({ error: 'Selected Division Head record was not found.' });
+
+    const canonicalKey = `${normOrgKeyServer(division)}::${normOrgKeyServer(teamName)}`;
+    const existing = existingId ? state.teams.find((t) => t.id === existingId) : undefined;
+    const collision = state.teams.find(
+      (t) =>
+        t.id !== existing?.id &&
+        (t.canonicalKey || `${normOrgKeyServer(t.division)}::${normOrgKeyServer(t.teamName)}`) === canonicalKey
+    );
+    if (collision) {
+      return res.status(409).json({
+        error: `Team "${teamName}" already exists inside Division "${division}".`,
+      });
+    }
+
+    const now = new Date().toISOString();
+    const saved: TeamMaster = {
+      id: existing?.id || `TEAM-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      teamName,
+      canonicalKey,
+      division,
+      divisionHeadId: head.id,
+      divisionHeadName: head.name,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+
+    if (existing) {
+      state.teams = state.teams.map((t) => (t.id === saved.id ? saved : t));
+    } else {
+      state.teams.unshift(saved);
+    }
+
+    if (!head.divisions.some((d) => normOrgKeyServer(d) === normOrgKeyServer(division))) {
+      state.divisionHeads = state.divisionHeads.map((h) =>
+        h.id === head.id ? { ...h, divisions: [...h.divisions, division], updatedAt: now } : h
+      );
+    }
+
+    const affectedAdmNumbers = new Set<string>();
+    const updatedAdms: AdmMasterRecord[] = [];
+    state.adms = state.adms.map((a) => {
+      if (
+        a.teamId === saved.id &&
+        (a.teamName !== saved.teamName ||
+          a.division !== saved.division ||
+          a.divisionHeadId !== saved.divisionHeadId ||
+          a.divisionHeadName !== saved.divisionHeadName)
+      ) {
+        affectedAdmNumbers.add(normOrgKeyServer(a.admNumber));
+        const nextAdm: AdmMasterRecord = {
+          ...a,
+          teamName: saved.teamName,
+          division: saved.division,
+          divisionHeadId: saved.divisionHeadId,
+          divisionHeadName: saved.divisionHeadName,
+          assignmentHistory: [
+            ...(a.assignmentHistory || []),
+            {
+              changedAt: now,
+              changedBy: actor.displayName,
+              previousTeamId: a.teamId,
+              previousTeamName: a.teamName,
+              previousDivision: a.division,
+              previousDivisionHeadName: a.divisionHeadName,
+              newTeamId: saved.id,
+              newTeamName: saved.teamName,
+              newDivision: saved.division,
+              newDivisionHeadName: saved.divisionHeadName,
+            },
+          ],
+          updatedAt: now,
+          updatedBy: actor.displayName,
+        };
+        updatedAdms.push(nextAdm);
+        return nextAdm;
+      }
+      return a;
+    });
+
+    const updatedCustomers: CustomerMasterRecord[] = [];
+    state.customers = state.customers.map((c) => {
+      if (
+        c.teamId === saved.id ||
+        (!c.requiresAdmMapping && affectedAdmNumbers.has(normOrgKeyServer(c.admNumber)))
+      ) {
+        const nextCust: CustomerMasterRecord = {
+          ...c,
+          teamId: saved.id,
+          teamName: saved.teamName,
+          division: saved.division,
+          divisionHeadId: saved.divisionHeadId,
+          divisionHead: saved.divisionHeadName,
+          updatedAt: now,
+          updatedBy: actor.displayName,
+        };
+        updatedCustomers.push(nextCust);
+        return nextCust;
+      }
+      return c;
+    });
+
+    consolidateDivisionHeadsInState(state);
+    state.meta.sampleDismissed = true;
+    state.chequeRecords = state.chequeRecords.filter((r) => !r.isSample);
+
+    appendServerAuditLog(state, {
+      recordId: saved.id,
+      recordType: 'TEAM_MASTER',
+      operation: existing ? 'UPDATE' : 'CREATE',
+      actor: actor.displayName,
+      actorUsername: actor.username,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      details: `${existing ? 'Updated' : 'Created'} Team "${saved.teamName}" under Division "${saved.division}" (Division Head: ${saved.divisionHeadName}).`,
+    });
+
+    saveStore(state);
+    return res.json({
+      ok: true,
+      team: saved,
+      divisionHeads: state.divisionHeads,
+      updatedAdms,
+      updatedCustomers,
+      benchmarks: computeCrossTeamBenchmarksForUser(actor, state),
+    });
+  }
+);
+
+app.post(
+  '/api/data/org/division-head',
+  requireAuth,
+  requirePermission(canManageOrg, 'Save Division Head Master'),
+  (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const body = req.body || {};
+    const existingId = normOrgDisplayServer(body.id);
+    const name = normOrgDisplayServer(body.name);
+    if (!name) return res.status(400).json({ error: 'Division Head Name is required.' });
+
+    const rawDivs = Array.isArray(body.divisions) ? (body.divisions as string[]) : [];
+    const cleanedDivisions = Array.from(
+      new Map(
+        rawDivs
+          .map((d) => normOrgDisplayServer(d))
+          .filter(Boolean)
+          .map((d) => [normOrgKeyServer(d), d])
+      ).values()
+    );
+    if (cleanedDivisions.length === 0) {
+      return res.status(400).json({ error: 'At least one Division is required.' });
+    }
+
+    const state = loadStore();
+    const existing = existingId ? state.divisionHeads.find((h) => h.id === existingId) : undefined;
+    const canonicalName = normOrgKeyServer(name);
+    const matchingByName = state.divisionHeads.find(
+      (other) => other.id !== existing?.id && normOrgKeyServer(other.name) === canonicalName
+    );
+    const targetRecord = existing || matchingByName;
+
+    const mergedDivisions = Array.from(
+      new Map(
+        [...(matchingByName?.divisions || []), ...cleanedDivisions]
+          .map((d) => normOrgDisplayServer(d))
+          .filter(Boolean)
+          .map((d) => [normOrgKeyServer(d), d])
+      ).values()
+    );
+
+    const verificationStatus =
+      body.verificationStatus === 'NEEDS_VERIFICATION' ? 'NEEDS_VERIFICATION' : 'VERIFIED';
+    const verificationReason =
+      verificationStatus === 'NEEDS_VERIFICATION'
+        ? normOrgDisplayServer(body.verificationReason) || undefined
+        : undefined;
+
+    const now = new Date().toISOString();
+    const saved: DivisionHeadMaster = {
+      id: targetRecord?.id || `DH_${slugifyOrgServer(canonicalName)}`,
+      name,
+      canonicalName,
+      divisions: existing && !matchingByName ? cleanedDivisions : mergedDivisions,
+      verificationStatus,
+      verificationReason,
+      createdAt: targetRecord?.createdAt || now,
+      updatedAt: now,
+    };
+
+    const mergedAwayId = existing && matchingByName ? matchingByName.id : undefined;
+    let nextHeads = state.divisionHeads
+      .filter((h) => h.id !== mergedAwayId)
+      .map((h) => (h.id === saved.id ? saved : h));
+    if (!nextHeads.some((h) => h.id === saved.id)) {
+      nextHeads = [saved, ...nextHeads];
+    }
+    state.divisionHeads = nextHeads;
+
+    const matchesAffectedHead = (headId?: string) =>
+      Boolean(headId && (headId === saved.id || (mergedAwayId && headId === mergedAwayId)));
+
+    const updatedTeams: TeamMaster[] = [];
+    state.teams = state.teams.map((t) => {
+      if (
+        matchesAffectedHead(t.divisionHeadId) &&
+        (t.divisionHeadId !== saved.id || t.divisionHeadName !== saved.name)
+      ) {
+        const nextTeam = { ...t, divisionHeadId: saved.id, divisionHeadName: saved.name, updatedAt: now };
+        updatedTeams.push(nextTeam);
+        return nextTeam;
+      }
+      return t;
+    });
+
+    const updatedAdms: AdmMasterRecord[] = [];
+    state.adms = state.adms.map((a) => {
+      if (
+        matchesAffectedHead(a.divisionHeadId) &&
+        (a.divisionHeadId !== saved.id || a.divisionHeadName !== saved.name)
+      ) {
+        const nextAdm = {
+          ...a,
+          divisionHeadId: saved.id,
+          divisionHeadName: saved.name,
+          updatedAt: now,
+          updatedBy: actor.displayName,
+        };
+        updatedAdms.push(nextAdm);
+        return nextAdm;
+      }
+      return a;
+    });
+
+    const updatedCustomers: CustomerMasterRecord[] = [];
+    state.customers = state.customers.map((c) => {
+      if (
+        matchesAffectedHead(c.divisionHeadId) &&
+        (c.divisionHeadId !== saved.id || c.divisionHead !== saved.name)
+      ) {
+        const nextCust = {
+          ...c,
+          divisionHeadId: saved.id,
+          divisionHead: saved.name,
+          updatedAt: now,
+          updatedBy: actor.displayName,
+        };
+        updatedCustomers.push(nextCust);
+        return nextCust;
+      }
+      return c;
+    });
+
+    consolidateDivisionHeadsInState(state);
+    state.meta.sampleDismissed = true;
+    state.chequeRecords = state.chequeRecords.filter((r) => !r.isSample);
+
+    appendServerAuditLog(state, {
+      recordId: saved.id,
+      recordType: 'DIVISION_HEAD_MASTER',
+      operation: targetRecord ? 'UPDATE' : 'CREATE',
+      actor: actor.displayName,
+      actorUsername: actor.username,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      details: `${targetRecord ? 'Updated' : 'Created'} Division Head "${saved.name}" (Divisions: ${saved.divisions.join(', ')}).`,
+    });
+
+    saveStore(state);
+    return res.json({
+      ok: true,
+      divisionHead: saved,
+      divisionHeads: state.divisionHeads,
+      updatedTeams,
+      updatedAdms,
+      updatedCustomers,
+      benchmarks: computeCrossTeamBenchmarksForUser(actor, state),
+    });
   }
 );
 

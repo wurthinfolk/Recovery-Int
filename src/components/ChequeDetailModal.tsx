@@ -42,7 +42,7 @@ interface ChequeDetailModalProps {
       replacementRef?: string;
       newStatus?: RecoveryStatus;
     }
-  ) => Promise<void>;
+  ) => Promise<RecoveryAction | void>;
   currentUser: UserProfile;
 }
 
@@ -80,13 +80,18 @@ export const ChequeDetailModal: React.FC<ChequeDetailModalProps> = ({
       setShowActionForm(false);
       setActionError(null);
       setActionSuccess(null);
+      setQuickNotes('');
+      setPromisedDate('');
+      setRecoveredAmount('');
+      setReplacementRef('');
       return;
     }
 
     let active = true;
     setLoadingHistory(true);
+    setShowActionForm(false);
     setActionError(null);
-    setNextStatus(recordStatus === 'NEW' ? 'UNDER_INVESTIGATION' : recordStatus);
+    setActionSuccess(null);
     getChequeCaseHistory(recordId)
       .then((res) => {
         if (!active) return;
@@ -105,7 +110,12 @@ export const ChequeDetailModal: React.FC<ChequeDetailModalProps> = ({
     return () => {
       active = false;
     };
-  }, [isOpen, recordId, recordStatus]);
+  }, [isOpen, recordId]);
+
+  useEffect(() => {
+    if (!isOpen || !recordId || showActionForm) return;
+    setNextStatus(recordStatus === 'NEW' ? 'UNDER_INVESTIGATION' : recordStatus);
+  }, [isOpen, recordId, recordStatus, showActionForm]);
 
   if (!isOpen || !record) return null;
 
@@ -181,7 +191,7 @@ export const ChequeDetailModal: React.FC<ChequeDetailModalProps> = ({
 
     setSubmittingAction(true);
     try {
-      await onLogAction(record, quickActionType, trimmedNotes, {
+      const savedAction = await onLogAction(record, quickActionType, trimmedNotes, {
         promisedDate: quickActionType === 'PAYMENT_PROMISED' ? promisedDate : undefined,
         recoveredAmount: parsedRecovered,
         replacementRef:
@@ -189,15 +199,26 @@ export const ChequeDetailModal: React.FC<ChequeDetailModalProps> = ({
         newStatus: nextStatus,
       });
 
+      if (savedAction) {
+        setActions((prev) => [savedAction, ...prev.filter((a) => a.id !== savedAction.id)]);
+      }
+
       setShowActionForm(false);
       setQuickNotes('');
       setPromisedDate('');
       setRecoveredAmount('');
       setReplacementRef('');
       setActionSuccess('Recovery action recorded and saved.');
-      const updatedHistory = await getChequeCaseHistory(record.id);
-      setActions(updatedHistory.actions);
-      setAuditTrail(updatedHistory.auditTrail);
+
+      try {
+        const updatedHistory = await getChequeCaseHistory(record.id);
+        if (updatedHistory.actions.length > 0 || !savedAction) {
+          setActions(updatedHistory.actions);
+        }
+        setAuditTrail(updatedHistory.auditTrail);
+      } catch {
+        // Keep savedAction already merged into actions state
+      }
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : 'Unable to save recovery action. Please try again.'

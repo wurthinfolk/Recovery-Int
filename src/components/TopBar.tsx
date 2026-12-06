@@ -110,9 +110,23 @@ export const TopBar: React.FC<TopBarProps> = ({
           </span>
         )}
 
-        {(filters.division || filters.teamId || filters.divisionHeadId) && (
-          <span className="hidden lg:inline-flex items-center text-[11px] text-slate-700 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 font-mono truncate max-w-[240px]">
-            Filter: {filters.division || (filters.teamId ? 'Team' : 'Division Head')}
+        {(filters.division ||
+          filters.teamId ||
+          filters.divisionHeadId ||
+          filters.returnReason ||
+          filters.recoveryStatus === 'OUTSTANDING') && (
+          <span className="hidden lg:inline-flex items-center text-[11px] text-slate-700 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 font-mono truncate max-w-[260px]">
+            Filter:{' '}
+            {filters.division ||
+              (filters.teamId === 'UNMAPPED_TEAM'
+                ? 'Unmapped Team'
+                : filters.teamId
+                  ? 'Team'
+                  : filters.divisionHeadId === 'UNMAPPED_HEAD'
+                    ? 'Unmapped Items'
+                    : filters.divisionHeadId
+                      ? 'Division Head'
+                      : filters.returnReason || 'Outstanding Only')}
           </span>
         )}
       </div>

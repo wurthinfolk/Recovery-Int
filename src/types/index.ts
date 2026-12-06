@@ -327,6 +327,9 @@ export interface ReasonSummary {
   repeatCustomerOccurrenceCount: number;
   shareOfTotalValue: number;
   shareOfTotalCount: number;
+  recoveredValue?: number;
+  unrecoveredValue?: number;
+  outstandingCount?: number;
 }
 
 export interface AnomalyFinding {

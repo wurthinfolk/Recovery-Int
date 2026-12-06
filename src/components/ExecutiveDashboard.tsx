@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   TrendingUp,
   AlertCircle,
@@ -66,8 +66,33 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
 }) => {
   const [chartMetric, setChartMetric] = useState<'value' | 'count' | 'exposure'>('value');
 
-  // Trend time series
+  // Trend time series with linear regression trend line for verified recovered value
   const monthlyData = calculateMonthlyTrends(records, filters.dateBasis);
+  const monthlyTrendData = useMemo(() => {
+    const n = monthlyData.length;
+    if (n === 0) return [];
+    if (n === 1) {
+      return monthlyData.map((d) => ({ ...d, recoveredTrend: d.recoveredValue }));
+    }
+    let sumX = 0;
+    let sumY = 0;
+    let sumXY = 0;
+    let sumXX = 0;
+    for (let i = 0; i < n; i++) {
+      const y = monthlyData[i].recoveredValue || 0;
+      sumX += i;
+      sumY += y;
+      sumXY += i * y;
+      sumXX += i * i;
+    }
+    const denom = n * sumXX - sumX * sumX;
+    const slope = denom !== 0 ? (n * sumXY - sumX * sumY) / denom : 0;
+    const intercept = (sumY - slope * sumX) / n;
+    return monthlyData.map((d, i) => ({
+      ...d,
+      recoveredTrend: Math.max(0, Math.round(intercept + slope * i)),
+    }));
+  }, [monthlyData]);
 
   // Top 10 Pareto for Customers
   const customerPareto = calculatePareto(customers.slice(0, 10), (c) => c.totalValue);
@@ -152,7 +177,10 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
           </div>
 
           {/* 5. Repeat Customers */}
-          <div className="p-3.5 bg-white border border-slate-200 rounded-lg shadow-2xs">
+          <div
+            className="p-3.5 bg-white border border-slate-200 rounded-lg shadow-2xs"
+            title="Unique customers with ≥ 2 returned cheques across the entire selected date range (including returns across different months)."
+          >
             <div className="text-[11px] font-medium text-slate-500 uppercase tracking-tight">
               5. Repeat Customers
             </div>
@@ -160,22 +188,20 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
               {kpis.repeatCustomersCount}
             </div>
             <div className="text-[10px] text-slate-500 mt-1">
-              ≥ 2 returned cheques in period
+              ≥ 2 returns across full period
             </div>
           </div>
 
-          {/* 6. Repeat Customers Value */}
+          {/* 6. Total Recovered Amount */}
           <div className="p-3.5 bg-white border border-slate-200 rounded-lg shadow-2xs">
             <div className="text-[11px] font-medium text-slate-500 uppercase tracking-tight">
-              6. Repeat Customers Value
+              6. Total Recovered Amount
             </div>
-            <div className="text-xl font-bold text-red-600 mt-1 font-mono tabular-nums">
-              {formatCompactLKR(kpis.repeatCustomersValue)}
+            <div className="text-xl font-bold text-emerald-700 mt-1 font-mono tabular-nums">
+              {formatCompactLKR(kpis.verifiedRecoveredValue)}
             </div>
-            <div className="text-[10px] text-slate-500 mt-1">
-              {kpis.totalValue > 0
-                ? `${((kpis.repeatCustomersValue / kpis.totalValue) * 100).toFixed(1)}% of total value`
-                : '0%'}
+            <div className="text-[10px] text-slate-500 mt-1 truncate" title={formatLKR(kpis.verifiedRecoveredValue)}>
+              {formatLKR(kpis.verifiedRecoveredValue)}
             </div>
           </div>
 
@@ -294,7 +320,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
             <ResponsiveContainer width="100%" height="100%">
               {chartMetric === 'value' ? (
                 <ComposedChart
-                  data={monthlyData}
+                  data={monthlyTrendData}
                   margin={{ top: 10, right: 20, bottom: 20, left: 10 }}
                   onClick={(e: any) => {
                     if (e && e.activePayload && e.activePayload[0]) {
@@ -315,7 +341,9 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                   />
                   <Legend wrapperStyle={{ fontSize: 12, paddingTop: 10 }} />
                   <Bar dataKey="value" name="Returned Value (LKR)" fill="#CC0000" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="recoveredValue" name="Verified Recovered (LKR)" fill="#16A34A" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="recoveredValue" stackId="recoverySplit" name="Verified Recovered (LKR)" fill="#16A34A" />
+                  <Bar dataKey="unrecoveredExposure" stackId="recoverySplit" name="Unrecovered Amount (LKR)" fill="#EAB308" radius={[4, 4, 0, 0]} />
+                  <Line type="monotone" dataKey="recoveredTrend" name="Recovered Trend (LKR)" stroke="#059669" strokeWidth={2.5} strokeDasharray="5 4" dot={{ r: 3, fill: '#059669' }} />
                   <Line type="monotone" dataKey="averageAmount" name="Avg Cheque Amount" stroke="#475569" strokeWidth={2} />
                 </ComposedChart>
               ) : chartMetric === 'count' ? (
@@ -335,11 +363,11 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                   <Tooltip labelStyle={{ fontWeight: 'bold', fontSize: 12 }} />
                   <Legend wrapperStyle={{ fontSize: 12, paddingTop: 10 }} />
                   <Bar dataKey="count" name="Returned Cheques Count" fill="#1E293B" radius={[4, 4, 0, 0]} />
-                  <Line type="monotone" dataKey="repeatCustomers" name="Repeat Customers" stroke="#DC2626" strokeWidth={2} />
+                  <Line type="monotone" dataKey="repeatCustomers" name="Same-Month Repeat Customers" stroke="#DC2626" strokeWidth={2} />
                 </ComposedChart>
               ) : (
                 <AreaChart
-                  data={monthlyData}
+                  data={monthlyTrendData}
                   margin={{ top: 10, right: 20, bottom: 20, left: 10 }}
                   onClick={(e: any) => {
                     if (e && e.activePayload && e.activePayload[0]) {
@@ -352,7 +380,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                   <XAxis dataKey="displayMonth" tick={{ fontSize: 11 }} />
                   <YAxis tick={{ fontSize: 11 }} tickFormatter={(val) => formatCompactLKR(val)} />
                   <Tooltip
-                    formatter={(val: any) => [formatLKR(Number(val)), 'Unrecovered Exposure']}
+                    formatter={(val: any, name: any) => [formatLKR(Number(val)), name]}
                     labelStyle={{ fontWeight: 'bold', fontSize: 12 }}
                   />
                   <Legend wrapperStyle={{ fontSize: 12, paddingTop: 10 }} />
@@ -362,6 +390,17 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                     name="Unrecovered Exposure (LKR)"
                     stroke="#CC0000"
                     fill="#FEE2E2"
+                    fillOpacity={0.75}
+                    strokeWidth={2}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="recoveredValue"
+                    name="Recovered Exposure (LKR)"
+                    stroke="#16A34A"
+                    fill="#DCFCE7"
+                    fillOpacity={0.7}
+                    strokeWidth={2}
                   />
                 </AreaChart>
               )}

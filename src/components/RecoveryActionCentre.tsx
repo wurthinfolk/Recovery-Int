@@ -34,11 +34,11 @@ interface RecoveryActionCentreProps {
       replacementRef?: string;
       newStatus?: RecoveryStatus;
     }
-  ) => Promise<void>;
+  ) => Promise<RecoveryAction | void>;
   currentUser: UserProfile;
 }
 
-type QueueTab = 'PRIORITY' | 'OVERDUE' | 'PROMISED' | 'RECOVERED' | 'ALL';
+type QueueTab = 'PRIORITY' | 'OVERDUE' | 'PROMISED' | 'RECOVERED' | 'ACTIONS' | 'ALL';
 
 export const RecoveryActionCentre: React.FC<RecoveryActionCentreProps> = ({
   records,
@@ -62,6 +62,7 @@ export const RecoveryActionCentre: React.FC<RecoveryActionCentreProps> = ({
   const [actionFeedback, setActionFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
+    savedStatus?: RecoveryStatus;
   } | null>(null);
 
   const canIntervene = canManageRecovery(currentUser.role);
@@ -161,21 +162,23 @@ export const RecoveryActionCentre: React.FC<RecoveryActionCentreProps> = ({
       ? recoveredRecords
       : allSorted;
 
-  const recentFilteredActions = useMemo(() => {
+  const matchingActions = useMemo(() => {
     const sorted = [...recoveryActions].sort((a, b) =>
       (b.createdAt || '').localeCompare(a.createdAt || '')
     );
-    if (!normalizedQuery) return sorted.slice(0, 12);
-    return sorted
-      .filter((act) => {
-        const linked = chequeMap.get(act.chequeId);
-        return (
-          (act.cxNumber || '').toLowerCase().includes(normalizedQuery) ||
-          (linked?.cxName || '').toLowerCase().includes(normalizedQuery)
-        );
-      })
-      .slice(0, 12);
+    if (!normalizedQuery) return sorted;
+    return sorted.filter((act) => {
+      const linked = chequeMap.get(act.chequeId);
+      return (
+        (act.cxNumber || '').toLowerCase().includes(normalizedQuery) ||
+        (linked?.cxName || '').toLowerCase().includes(normalizedQuery) ||
+        (linked?.description || '').toLowerCase().includes(normalizedQuery) ||
+        (act.notes || '').toLowerCase().includes(normalizedQuery)
+      );
+    });
   }, [recoveryActions, normalizedQuery, chequeMap]);
+
+  const recentFilteredActions = useMemo(() => matchingActions.slice(0, 12), [matchingActions]);
 
   const handleOpenActionModal = (record: ChequeRecord) => {
     setActionModalRecord(record);
@@ -298,6 +301,7 @@ export const RecoveryActionCentre: React.FC<RecoveryActionCentreProps> = ({
       setActionFeedback({
         type: 'success',
         message: `Saved [${actionType.replace(/_/g, ' ')}] for ${actionModalRecord.cxName} (${actionModalRecord.cxNumber}) · Case ${actionModalRecord.description} updated to ${newStatus.replace(/_/g, ' ')}.`,
+        savedStatus: newStatus,
       });
       setActionModalRecord(null);
     } catch (err) {
@@ -338,13 +342,36 @@ export const RecoveryActionCentre: React.FC<RecoveryActionCentreProps> = ({
             )}
             <span>{actionFeedback.message}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setActionFeedback(null)}
-            className="text-[11px] font-semibold underline shrink-0 hover:opacity-80"
-          >
-            Dismiss
-          </button>
+          <div className="flex items-center gap-3 shrink-0">
+            {actionFeedback.type === 'success' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('ACTIONS')}
+                  className="text-[11px] font-bold text-emerald-900 underline hover:opacity-80"
+                >
+                  View Logged Interventions ({matchingActions.length})
+                </button>
+                {(actionFeedback.savedStatus === 'RECOVERED' ||
+                  actionFeedback.savedStatus === 'PARTIALLY_RECOVERED') && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('RECOVERED')}
+                    className="text-[11px] font-bold text-emerald-900 underline hover:opacity-80"
+                  >
+                    View Settled
+                  </button>
+                )}
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => setActionFeedback(null)}
+              className="text-[11px] font-semibold underline hover:opacity-80"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 
@@ -449,11 +476,17 @@ export const RecoveryActionCentre: React.FC<RecoveryActionCentreProps> = ({
               {activeTab === 'OVERDUE' && 'Overdue Follow-Up Commitments'}
               {activeTab === 'PROMISED' && 'Payment Promised Follow-Up Queue'}
               {activeTab === 'RECOVERED' && 'Verified Recoveries & Settlements'}
+              {activeTab === 'ACTIONS' && 'Logged Recovery Interventions'}
               {activeTab === 'ALL' && 'All Cases (Matching Customer Search)'}
             </h3>
             <span className="text-xs text-slate-500 font-mono">
-              · {displayedRecords.length} case{displayedRecords.length === 1 ? '' : 's'}
-              {normalizedQuery ? ` (${searchedRecords.length} total matching "${customerSearch.trim()}")` : ''}
+              ·{' '}
+              {activeTab === 'ACTIONS'
+                ? `${matchingActions.length} intervention${matchingActions.length === 1 ? '' : 's'}`
+                : `${displayedRecords.length} case${displayedRecords.length === 1 ? '' : 's'}`}
+              {normalizedQuery && activeTab !== 'ACTIONS'
+                ? ` (${searchedRecords.length} total matching "${customerSearch.trim()}")`
+                : ''}
             </span>
           </div>
 
@@ -483,6 +516,23 @@ export const RecoveryActionCentre: React.FC<RecoveryActionCentreProps> = ({
 
             <button
               type="button"
+              onClick={() => setActiveTab(activeTab === 'ACTIONS' ? 'PRIORITY' : 'ACTIONS')}
+              className={`px-2.5 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+                activeTab === 'ACTIONS'
+                  ? 'bg-emerald-700 text-white border-emerald-700'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>
+                {activeTab === 'ACTIONS'
+                  ? 'Back to Priority Queue'
+                  : `Logged Interventions (${matchingActions.length})`}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab(activeTab === 'ALL' ? 'PRIORITY' : 'ALL')}
               className={`px-2.5 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
                 activeTab === 'ALL'
@@ -490,11 +540,114 @@ export const RecoveryActionCentre: React.FC<RecoveryActionCentreProps> = ({
                   : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
               }`}
             >
-              {activeTab === 'ALL' ? 'Back to Priority Queue' : `All Statuses (${allSorted.length})`}
+              {activeTab === 'ALL' ? 'Priority Queue' : `All Statuses (${allSorted.length})`}
             </button>
           </div>
         </div>
 
+        {activeTab === 'ACTIONS' ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead>
+                <tr className="bg-slate-100/70 border-b border-slate-200 text-slate-700 font-semibold">
+                  <th className="py-2.5 px-3">Logged At</th>
+                  <th className="py-2.5 px-3">Customer (CX)</th>
+                  <th className="py-2.5 px-3">Cheque Reference</th>
+                  <th className="py-2.5 px-3">Action Type</th>
+                  <th className="py-2.5 px-3">Notes / Details</th>
+                  <th className="py-2.5 px-3">Updated Status</th>
+                  <th className="py-2.5 px-3">Officer</th>
+                  <th className="py-2.5 px-3 text-center">Case</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {matchingActions.map((act) => {
+                  const linked = chequeMap.get(act.chequeId);
+                  return (
+                    <tr
+                      key={act.id}
+                      onClick={() => {
+                        if (linked) onSelectRecord(linked);
+                      }}
+                      className={linked ? 'hover:bg-slate-50/80 cursor-pointer transition-colors' : ''}
+                    >
+                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                        {new Date(act.createdAt).toLocaleString()}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="font-semibold text-slate-900">
+                          {linked?.cxName || `CX ${act.cxNumber}`}
+                        </div>
+                        <div className="text-[10px] text-slate-400 font-mono">{act.cxNumber}</div>
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-slate-700">
+                        <div>{linked?.description || act.chequeId}</div>
+                        {linked && (
+                          <div className="text-[10px] text-slate-400">
+                            Rem: {formatLKR(linked.remainingAmount)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200 whitespace-nowrap">
+                          {act.actionType.replace(/_/g, ' ')}
+                        </span>
+                        {act.recoveredAmount !== undefined && act.recoveredAmount > 0 && (
+                          <div className="text-[10px] font-mono text-emerald-700 font-semibold mt-0.5">
+                            +{formatLKR(act.recoveredAmount)}
+                          </div>
+                        )}
+                        {act.promisedDate && (
+                          <div className="text-[10px] font-mono text-purple-700 mt-0.5">
+                            Due: {act.promisedDate}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-700 max-w-[280px]">
+                        <p className="line-clamp-2">{act.notes}</p>
+                        {act.replacementChequeRef && (
+                          <div className="text-[10px] font-mono text-amber-700 mt-0.5">
+                            Ref: {act.replacementChequeRef}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        {act.newStatus && (
+                          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+                            {act.newStatus.replace(/_/g, ' ')}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-700 font-medium whitespace-nowrap">
+                        {act.officerName}
+                      </td>
+                      <td className="py-2.5 px-3 text-center" onClick={(e) => e.stopPropagation()}>
+                        {linked && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectRecord(linked)}
+                            className="px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded whitespace-nowrap"
+                          >
+                            View Case
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {matchingActions.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="py-12 px-4 text-center text-slate-500 text-xs">
+                      {normalizedQuery
+                        ? `No logged interventions match "${customerSearch.trim()}".`
+                        : 'No recovery interventions have been logged yet. Click "Log Action" on any cheque case to record one.'}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left">
             <thead>
@@ -592,19 +745,19 @@ export const RecoveryActionCentre: React.FC<RecoveryActionCentreProps> = ({
 
                     <td className="py-2.5 px-3">
                       <div
-                        className="text-slate-800 font-medium truncate max-w-[200px]"
+                        className="text-slate-800 font-medium truncate max-w-[220px]"
                         title={rec.nextAction || 'Pending Plan'}
                       >
                         {rec.nextAction || 'Pending Plan'}
                       </div>
                       {latestAction && (
                         <div
-                          className="text-[10px] text-emerald-700 font-medium flex items-center gap-1 mt-0.5 truncate max-w-[210px]"
-                          title={`${latestAction.actionType}: ${latestAction.notes}`}
+                          className="text-[10px] text-emerald-700 font-medium flex items-center gap-1 mt-0.5 truncate max-w-[230px]"
+                          title={`${latestAction.actionType}: ${latestAction.notes} (${latestAction.officerName})`}
                         >
                           <MessageSquare className="w-3 h-3 shrink-0" />
                           <span>
-                            {caseActions.length} logged · {latestAction.actionType.replace(/_/g, ' ')}
+                            {caseActions.length} logged · {latestAction.actionType.replace(/_/g, ' ')}: {latestAction.notes}
                           </span>
                         </div>
                       )}
@@ -682,10 +835,11 @@ export const RecoveryActionCentre: React.FC<RecoveryActionCentreProps> = ({
             </tbody>
           </table>
         </div>
+        )}
       </div>
 
       {/* Recent Logged Recovery Actions Feed */}
-      {recentFilteredActions.length > 0 && (
+      {activeTab !== 'ACTIONS' && recentFilteredActions.length > 0 && (
         <div className="bg-white border border-slate-200 rounded-lg overflow-hidden shadow-2xs">
           <div className="px-5 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
             <h3 className="font-bold text-xs uppercase tracking-wider text-slate-800">

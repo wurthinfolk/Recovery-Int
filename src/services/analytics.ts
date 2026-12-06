@@ -175,6 +175,69 @@ function normKey(v: string | undefined | null): string {
   return (v || '').trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
+const UNMAPPED_DIVISION_KEYS = new Set([
+  '',
+  'unmapped',
+  'unassigned',
+  'unmapped division',
+  'unassigned division',
+  'unmapped / unassigned',
+  '__unmapped__',
+]);
+
+export function isUnmappedDivisionLabel(v: string | undefined | null): boolean {
+  return UNMAPPED_DIVISION_KEYS.has(normKey(v));
+}
+
+export function addCanonicalDivisionToMap(map: Map<string, string>, raw: string | undefined | null): void {
+  const trimmed = (raw || '').trim().replace(/\s+/g, ' ');
+  if (!trimmed) return;
+  if (isUnmappedDivisionLabel(trimmed)) {
+    if (!map.has('__unmapped__')) {
+      map.set('__unmapped__', 'Unmapped Division');
+    }
+    return;
+  }
+  const key = trimmed.toLowerCase();
+  const prev = map.get(key);
+  if (!prev) {
+    map.set(key, trimmed);
+    return;
+  }
+  const incomingIsUpper = trimmed === trimmed.toUpperCase() && trimmed !== trimmed.toLowerCase();
+  const prevIsUpper = prev === prev.toUpperCase() && prev !== prev.toLowerCase();
+  if (incomingIsUpper && !prevIsUpper) {
+    map.set(key, trimmed);
+  } else if (!prevIsUpper && trimmed[0] === trimmed[0].toUpperCase() && prev === prev.toLowerCase()) {
+    map.set(key, trimmed);
+  }
+}
+
+export function deduplicateDivisions(values: (string | undefined | null)[]): string[] {
+  const map = new Map<string, string>();
+  for (const v of values) {
+    addCanonicalDivisionToMap(map, v);
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    if (isUnmappedDivisionLabel(a) && !isUnmappedDivisionLabel(b)) return 1;
+    if (!isUnmappedDivisionLabel(a) && isUnmappedDivisionLabel(b)) return -1;
+    return a.localeCompare(b);
+  });
+}
+
+export function normalizeDivisionDisplay(
+  raw: string | undefined | null,
+  canonicalLookup?: Map<string, string>
+): string {
+  const trimmed = (raw || '').trim().replace(/\s+/g, ' ');
+  if (!trimmed || isUnmappedDivisionLabel(trimmed)) return 'Unmapped Division';
+  if (canonicalLookup) {
+    const found = canonicalLookup.get(trimmed.toLowerCase());
+    if (found) return found;
+  }
+  return trimmed;
+}
+
 export interface ResolvedRecordOrgContext {
   customerMaster?: CustomerMasterRecord;
   admMaster?: AdmMasterRecord;
@@ -260,9 +323,27 @@ export function filterRecords(
     // Organizational hierarchy filters (Division, Team, Division Head)
     if (hasOrgFilter) {
       const ctx = resolveChequeOrgContext(rec, custMap, admMap);
-      if (filters.division && normKey(ctx.division) !== normKey(filters.division)) return false;
-      if (filters.teamId && ctx.teamId !== filters.teamId) return false;
-      if (filters.divisionHeadId && ctx.divisionHeadId !== filters.divisionHeadId) return false;
+      if (filters.division) {
+        if (isUnmappedDivisionLabel(filters.division)) {
+          if (!isUnmappedDivisionLabel(ctx.division)) return false;
+        } else if (normKey(ctx.division) !== normKey(filters.division)) {
+          return false;
+        }
+      }
+      if (filters.teamId) {
+        if (filters.teamId === 'UNMAPPED_TEAM') {
+          if (ctx.teamId && ctx.teamId !== 'UNMAPPED_TEAM') return false;
+        } else if (ctx.teamId !== filters.teamId) {
+          return false;
+        }
+      }
+      if (filters.divisionHeadId) {
+        if (filters.divisionHeadId === 'UNMAPPED_HEAD') {
+          if (ctx.divisionHeadId && ctx.divisionHeadId !== 'UNMAPPED_HEAD') return false;
+        } else if (ctx.divisionHeadId !== filters.divisionHeadId) {
+          return false;
+        }
+      }
     }
 
     // Reason Filter
@@ -271,7 +352,13 @@ export function filterRecords(
     }
 
     // Status Filter
-    if (filters.recoveryStatus && rec.recoveryStatus !== filters.recoveryStatus) return false;
+    if (filters.recoveryStatus) {
+      if (filters.recoveryStatus === 'OUTSTANDING') {
+        if (!isOutstandingCheque(rec)) return false;
+      } else if (rec.recoveryStatus !== filters.recoveryStatus) {
+        return false;
+      }
+    }
 
     // Priority Filter
     if (filters.priority && rec.priority !== filters.priority) return false;
@@ -530,7 +617,8 @@ export function aggregateCustomerIntelligence(
 export function aggregateAdmIntelligence(
   records: ChequeRecord[],
   admsMaster: AdmMasterRecord[] = [],
-  customersMaster: CustomerMasterRecord[] = []
+  customersMaster: CustomerMasterRecord[] = [],
+  valueMode: 'TOTAL_AMOUNT' | 'UNRECOVERED_AMOUNT' = 'TOTAL_AMOUNT'
 ): AdmSummary[] {
   const admMasterMap = new Map<string, AdmMasterRecord>();
   for (const a of admsMaster) {
@@ -567,10 +655,13 @@ export function aggregateAdmIntelligence(
     map[k].records.push(r);
   }
 
+  const getRecVal = (r: ChequeRecord) =>
+    valueMode === 'UNRECOVERED_AMOUNT' ? getChequeOutstandingAmount(r) : r.amount || 0;
+
   return Object.values(map).map(({ admCode, names, records: admRecs }) => {
     const am = admMasterMap.get(normKey(admCode));
     const totalReturns = admRecs.length;
-    const totalValue = admRecs.reduce((s, r) => s + (r.amount || 0), 0);
+    const totalValue = admRecs.reduce((s, r) => s + getRecVal(r), 0);
     const averageAmount = totalReturns > 0 ? totalValue / totalReturns : 0;
 
     const cxSet = new Set(admRecs.map((r) => r.cxNumber));
@@ -582,10 +673,7 @@ export function aggregateAdmIntelligence(
     }
     const repeatCustomersCount = Object.values(cxCounts).filter((c) => c >= 2).length;
 
-    const unrecoveredExposure = admRecs.reduce((sum, r) => {
-      if (r.recoveryStatus === 'RECOVERED' || r.recoveryStatus === 'CLOSED_OTHER') return sum;
-      return sum + (r.remainingAmount !== undefined ? r.remainingAmount : r.amount || 0);
-    }, 0);
+    const unrecoveredExposure = admRecs.reduce((sum, r) => sum + getChequeOutstandingAmount(r), 0);
 
     const verifiedRecoveredValue = admRecs.reduce((sum, r) => sum + (r.recoveredAmount || 0), 0);
 
@@ -641,20 +729,41 @@ export function aggregateAdmIntelligence(
   }).sort((a, b) => b.totalValue - a.totalValue || (b.masterCustomerCount || 0) - (a.masterCustomerCount || 0));
 }
 
+export function getChequeOutstandingAmount(rec: ChequeRecord): number {
+  if (rec.recoveryStatus === 'RECOVERED' || rec.recoveryStatus === 'CLOSED_OTHER') {
+    return 0;
+  }
+  const raw = rec.remainingAmount !== undefined ? rec.remainingAmount : rec.amount || 0;
+  return Math.max(0, raw);
+}
+
+export function isOutstandingCheque(rec: ChequeRecord): boolean {
+  return getChequeOutstandingAmount(rec) > 0;
+}
+
 /**
  * Return Reason Analytics Aggregator with Pareto calculations
  */
-export function aggregateReasonIntelligence(records: ChequeRecord[]): ReasonSummary[] {
+export function aggregateReasonIntelligence(
+  records: ChequeRecord[],
+  valueMode: 'TOTAL_AMOUNT' | 'UNRECOVERED_AMOUNT' = 'TOTAL_AMOUNT'
+): ReasonSummary[] {
   const map: Record<string, {
     normalizedReason: string;
     originalSet: Set<string>;
     count: number;
+    outstandingCount: number;
     totalValue: number;
+    recoveredValue: number;
+    unrecoveredValue: number;
     customers: Set<string>;
     customerCounts: Record<string, number>;
   }> = {};
 
-  const totalValueOverall = records.reduce((s, r) => s + (r.amount || 0), 0);
+  const getRecordValue = (r: ChequeRecord) =>
+    valueMode === 'UNRECOVERED_AMOUNT' ? getChequeOutstandingAmount(r) : r.amount || 0;
+
+  const totalValueOverall = records.reduce((s, r) => s + getRecordValue(r), 0);
   const totalCountOverall = records.length;
 
   for (const r of records) {
@@ -664,14 +773,21 @@ export function aggregateReasonIntelligence(records: ChequeRecord[]): ReasonSumm
         normalizedReason: norm,
         originalSet: new Set(),
         count: 0,
+        outstandingCount: 0,
         totalValue: 0,
+        recoveredValue: 0,
+        unrecoveredValue: 0,
         customers: new Set(),
         customerCounts: {},
       };
     }
+    const unrec = getChequeOutstandingAmount(r);
     map[norm].originalSet.add(r.returnReason);
     map[norm].count += 1;
-    map[norm].totalValue += r.amount || 0;
+    if (unrec > 0) map[norm].outstandingCount += 1;
+    map[norm].totalValue += getRecordValue(r);
+    map[norm].recoveredValue += r.recoveredAmount || 0;
+    map[norm].unrecoveredValue += unrec;
     map[norm].customers.add(r.cxNumber);
     map[norm].customerCounts[r.cxNumber] = (map[norm].customerCounts[r.cxNumber] || 0) + 1;
   }
@@ -683,7 +799,10 @@ export function aggregateReasonIntelligence(records: ChequeRecord[]): ReasonSumm
         normalizedReason: item.normalizedReason,
         originalVariations: Array.from(item.originalSet),
         count: item.count,
+        outstandingCount: item.outstandingCount,
         totalValue: item.totalValue,
+        recoveredValue: item.recoveredValue,
+        unrecoveredValue: item.unrecoveredValue,
         averageAmount: item.count > 0 ? item.totalValue / item.count : 0,
         customerCount: item.customers.size,
         repeatCustomerOccurrenceCount,
@@ -691,7 +810,7 @@ export function aggregateReasonIntelligence(records: ChequeRecord[]): ReasonSumm
         shareOfTotalCount: totalCountOverall > 0 ? (item.count / totalCountOverall) * 100 : 0,
       };
     })
-    .sort((a, b) => b.totalValue - a.totalValue);
+    .sort((a, b) => b.totalValue - a.totalValue || b.count - a.count);
 }
 
 /**
@@ -881,7 +1000,8 @@ export function aggregateTeamIntelligence(
   customersMaster: CustomerMasterRecord[] = [],
   admsMaster: AdmMasterRecord[] = [],
   teamsMaster: TeamMaster[] = [],
-  config: AnalyticalConfig = DEFAULT_CONFIG
+  config: AnalyticalConfig = DEFAULT_CONFIG,
+  valueMode: 'TOTAL_AMOUNT' | 'UNRECOVERED_AMOUNT' = 'TOTAL_AMOUNT'
 ): TeamSummary[] {
   const { custMap, admMap } = buildOrgLookupMaps(customersMaster, admsMaster);
   const teamBuckets = new Map<string, {
@@ -890,6 +1010,10 @@ export function aggregateTeamIntelligence(
     customers: CustomerMasterRecord[];
     cheques: ChequeRecord[];
   }>();
+
+  const canonicalDivisionMap = new Map<string, string>();
+  for (const t of teamsMaster) addCanonicalDivisionToMap(canonicalDivisionMap, t.division);
+  for (const a of admsMaster) addCanonicalDivisionToMap(canonicalDivisionMap, a.division);
 
   for (const t of teamsMaster) {
     teamBuckets.set(t.id, { team: t, adms: [], customers: [], cheques: [] });
@@ -931,7 +1055,7 @@ export function aggregateTeamIntelligence(
           id: tid,
           teamName: ctx.teamName || 'Unmapped / Historical Records',
           canonicalKey: 'unmapped',
-          division: ctx.division || 'Unassigned Division',
+          division: ctx.division || 'Unmapped Division',
           divisionHeadId: ctx.divisionHeadId || 'UNMAPPED_HEAD',
           divisionHeadName: ctx.divisionHeadName || 'Unassigned Division Head',
           createdAt: '',
@@ -945,15 +1069,15 @@ export function aggregateTeamIntelligence(
     teamBuckets.get(tid)!.cheques.push(r);
   }
 
+  const getRecVal = (r: ChequeRecord) =>
+    valueMode === 'UNRECOVERED_AMOUNT' ? getChequeOutstandingAmount(r) : r.amount || 0;
+
   return Array.from(teamBuckets.values())
     .map(({ team, adms, customers, cheques }) => {
       const totalReturns = cheques.length;
-      const totalValue = cheques.reduce((s, r) => s + (r.amount || 0), 0);
+      const totalValue = cheques.reduce((s, r) => s + getRecVal(r), 0);
       const verifiedRecoveredValue = cheques.reduce((s, r) => s + (r.recoveredAmount || 0), 0);
-      const unrecoveredExposure = cheques.reduce((s, r) => {
-        if (r.recoveryStatus === 'RECOVERED' || r.recoveryStatus === 'CLOSED_OTHER') return s;
-        return s + (r.remainingAmount !== undefined ? r.remainingAmount : r.amount || 0);
-      }, 0);
+      const unrecoveredExposure = cheques.reduce((s, r) => sumOutstanding(s, r), 0);
       const recoveryRateByValue = totalValue > 0 ? (verifiedRecoveredValue / totalValue) * 100 : 0;
 
       const customerSummaries = aggregateCustomerIntelligence(cheques, config, customersMaster, admsMaster);
@@ -963,7 +1087,7 @@ export function aggregateTeamIntelligence(
       return {
         teamId: team.id,
         teamName: team.teamName,
-        division: team.division,
+        division: normalizeDivisionDisplay(team.division, canonicalDivisionMap),
         divisionHeadId: team.divisionHeadId,
         divisionHeadName: team.divisionHeadName,
         admCount: adms.length,
@@ -984,6 +1108,10 @@ export function aggregateTeamIntelligence(
     .sort((a, b) => b.totalValue - a.totalValue || b.admCount - a.admCount);
 }
 
+function sumOutstanding(acc: number, r: ChequeRecord): number {
+  return acc + getChequeOutstandingAmount(r);
+}
+
 /**
  * Division Head Intelligence Aggregator
  */
@@ -993,13 +1121,14 @@ export function aggregateDivisionHeadIntelligence(
   admsMaster: AdmMasterRecord[] = [],
   teamsMaster: TeamMaster[] = [],
   divisionHeadsMaster: DivisionHeadMaster[] = [],
-  config: AnalyticalConfig = DEFAULT_CONFIG
+  config: AnalyticalConfig = DEFAULT_CONFIG,
+  valueMode: 'TOTAL_AMOUNT' | 'UNRECOVERED_AMOUNT' = 'TOTAL_AMOUNT'
 ): DivisionHeadSummary[] {
   const { custMap, admMap } = buildOrgLookupMaps(customersMaster, admsMaster);
   const buckets = new Map<string, {
     head: DivisionHeadMaster;
     teamIds: Set<string>;
-    divisions: Set<string>;
+    divisionsMap: Map<string, string>;
     adms: AdmMasterRecord[];
     customers: CustomerMasterRecord[];
     cheques: ChequeRecord[];
@@ -1013,13 +1142,17 @@ export function aggregateDivisionHeadIntelligence(
     const existing = buckets.get(bucketKey);
     if (existing) {
       for (const d of dh.divisions || []) {
-        if (d) existing.divisions.add(d);
+        addCanonicalDivisionToMap(existing.divisionsMap, d);
       }
     } else {
+      const divisionsMap = new Map<string, string>();
+      for (const d of dh.divisions || []) {
+        addCanonicalDivisionToMap(divisionsMap, d);
+      }
       buckets.set(bucketKey, {
         head: dh,
         teamIds: new Set(),
-        divisions: new Set(dh.divisions || []),
+        divisionsMap,
         adms: [],
         customers: [],
         cheques: [],
@@ -1044,7 +1177,7 @@ export function aggregateDivisionHeadIntelligence(
           updatedAt: t.updatedAt,
         },
         teamIds: new Set(),
-        divisions: new Set(),
+        divisionsMap: new Map<string, string>(),
         adms: [],
         customers: [],
         cheques: [],
@@ -1052,7 +1185,7 @@ export function aggregateDivisionHeadIntelligence(
     }
     const b = buckets.get(bucketKey)!;
     b.teamIds.add(t.id);
-    if (t.division) b.divisions.add(t.division);
+    addCanonicalDivisionToMap(b.divisionsMap, t.division);
   }
 
   for (const a of admsMaster) {
@@ -1064,7 +1197,7 @@ export function aggregateDivisionHeadIntelligence(
     if (b) {
       b.adms.push(a);
       b.teamIds.add(a.teamId);
-      if (a.division) b.divisions.add(a.division);
+      addCanonicalDivisionToMap(b.divisionsMap, a.division);
     }
   }
 
@@ -1081,40 +1214,48 @@ export function aggregateDivisionHeadIntelligence(
   for (const r of records) {
     const ctx = resolveChequeOrgContext(r, custMap, admMap);
     const hid = ctx.divisionHeadId || 'UNMAPPED_HEAD';
-    const bucketKey =
-      headIdToBucketKey.get(hid) ||
-      (ctx.divisionHeadName ? normKey(ctx.divisionHeadName) : '') ||
-      hid;
+    const isUnmappedHead = hid === 'UNMAPPED_HEAD';
+    const bucketKey = isUnmappedHead
+      ? 'UNMAPPED_HEAD'
+      : headIdToBucketKey.get(hid) ||
+        (ctx.divisionHeadName ? normKey(ctx.divisionHeadName) : '') ||
+        hid;
     if (!buckets.has(bucketKey)) {
+      const divisionsMap = new Map<string, string>();
+      addCanonicalDivisionToMap(divisionsMap, ctx.division || 'Unmapped Division');
       buckets.set(bucketKey, {
         head: {
           id: hid,
-          name: ctx.divisionHeadName || 'Unassigned Division Head',
+          name: isUnmappedHead ? 'Unassigned / Unmapped Division Head' : ctx.divisionHeadName || 'Unassigned Division Head',
           canonicalName: 'unassigned',
-          divisions: [ctx.division || 'Unassigned Division'],
+          divisions: Array.from(divisionsMap.values()),
           verificationStatus: 'VERIFIED',
           createdAt: '',
           updatedAt: '',
         },
         teamIds: new Set(),
-        divisions: new Set(ctx.division ? [ctx.division] : []),
+        divisionsMap,
         adms: [],
         customers: [],
         cheques: [],
       });
     }
-    buckets.get(bucketKey)!.cheques.push(r);
+    const b = buckets.get(bucketKey)!;
+    b.cheques.push(r);
+    if (hid === 'UNMAPPED_HEAD') {
+      addCanonicalDivisionToMap(b.divisionsMap, ctx.division || 'Unmapped Division');
+    }
   }
 
+  const getRecVal = (r: ChequeRecord) =>
+    valueMode === 'UNRECOVERED_AMOUNT' ? getChequeOutstandingAmount(r) : r.amount || 0;
+
   return Array.from(buckets.values())
-    .map(({ head, teamIds, divisions, adms, customers, cheques }) => {
+    .map(({ head, teamIds, divisionsMap, adms, customers, cheques }) => {
       const totalReturns = cheques.length;
-      const totalValue = cheques.reduce((s, r) => s + (r.amount || 0), 0);
+      const totalValue = cheques.reduce((s, r) => s + getRecVal(r), 0);
       const verifiedRecoveredValue = cheques.reduce((s, r) => s + (r.recoveredAmount || 0), 0);
-      const unrecoveredExposure = cheques.reduce((s, r) => {
-        if (r.recoveryStatus === 'RECOVERED' || r.recoveryStatus === 'CLOSED_OTHER') return s;
-        return s + (r.remainingAmount !== undefined ? r.remainingAmount : r.amount || 0);
-      }, 0);
+      const unrecoveredExposure = cheques.reduce((s, r) => s + getChequeOutstandingAmount(r), 0);
       const recoveryRateByValue = totalValue > 0 ? (verifiedRecoveredValue / totalValue) * 100 : 0;
 
       const cxSummaries = aggregateCustomerIntelligence(cheques, config, customersMaster, admsMaster);
@@ -1124,7 +1265,7 @@ export function aggregateDivisionHeadIntelligence(
       return {
         divisionHeadId: head.id,
         divisionHeadName: head.name,
-        divisions: Array.from(divisions),
+        divisions: Array.from(divisionsMap.values()),
         teamCount: teamIds.size,
         admCount: adms.length,
         masterCustomerCount: customers.length,
@@ -1143,6 +1284,88 @@ export function aggregateDivisionHeadIntelligence(
       };
     })
     .sort((a, b) => b.totalValue - a.totalValue || b.admCount - a.admCount);
+}
+
+export interface DivisionStatusSummary {
+  division: string;
+  isUnmapped: boolean;
+  totalCount: number;
+  openCount: number;
+  clearedCount: number;
+  totalValue: number;
+  recoveredValue: number;
+  outstandingValue: number;
+  recoveryRatePct: number;
+}
+
+export function aggregateDivisionStatus(
+  records: ChequeRecord[],
+  customersMaster: CustomerMasterRecord[] = [],
+  admsMaster: AdmMasterRecord[] = [],
+  teamsMaster: TeamMaster[] = []
+): DivisionStatusSummary[] {
+  const { custMap, admMap } = buildOrgLookupMaps(customersMaster, admsMaster);
+  const canonicalDivisionMap = new Map<string, string>();
+  for (const t of teamsMaster) addCanonicalDivisionToMap(canonicalDivisionMap, t.division);
+  for (const a of admsMaster) addCanonicalDivisionToMap(canonicalDivisionMap, a.division);
+
+  const buckets = new Map<
+    string,
+    {
+      division: string;
+      isUnmapped: boolean;
+      totalCount: number;
+      openCount: number;
+      clearedCount: number;
+      totalValue: number;
+      recoveredValue: number;
+      outstandingValue: number;
+    }
+  >();
+
+  for (const r of records) {
+    const ctx = resolveChequeOrgContext(r, custMap, admMap);
+    const rawDiv = ctx.division || 'Unmapped Division';
+    const isUnmapped = isUnmappedDivisionLabel(rawDiv) || ctx.divisionHeadId === 'UNMAPPED_HEAD';
+    const label = isUnmapped ? 'Unmapped Division' : normalizeDivisionDisplay(rawDiv, canonicalDivisionMap);
+    const key = isUnmapped ? '__unmapped__' : normKey(label);
+
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = {
+        division: label,
+        isUnmapped,
+        totalCount: 0,
+        openCount: 0,
+        clearedCount: 0,
+        totalValue: 0,
+        recoveredValue: 0,
+        outstandingValue: 0,
+      };
+      buckets.set(key, bucket);
+    }
+
+    const openAmt = getChequeOutstandingAmount(r);
+    const recAmt =
+      r.recoveredAmount || (r.recoveryStatus === 'RECOVERED' ? r.amount || 0 : 0);
+
+    bucket.totalCount += 1;
+    bucket.totalValue += r.amount || 0;
+    bucket.recoveredValue += recAmt;
+    bucket.outstandingValue += openAmt;
+    if (openAmt > 0) {
+      bucket.openCount += 1;
+    } else {
+      bucket.clearedCount += 1;
+    }
+  }
+
+  return Array.from(buckets.values())
+    .map((b) => ({
+      ...b,
+      recoveryRatePct: b.totalValue > 0 ? (b.recoveredValue / b.totalValue) * 100 : 0,
+    }))
+    .sort((a, b) => b.outstandingValue - a.outstandingValue || b.totalValue - a.totalValue);
 }
 
 /**

@@ -1,65 +1,274 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  Briefcase,
-  AlertCircle,
-  HelpCircle,
   Info,
-  Users,
   Search,
   ExternalLink,
-  ChevronRight,
-  TrendingDown,
-  PieChart,
+  Clock,
+  History,
+  CheckCircle2,
 } from 'lucide-react';
-import { AdmSummary, ChequeRecord, CustomerMasterRecord } from '../types';
-import { formatLKR, formatCompactLKR } from '../services/analytics';
+import {
+  AdmMasterRecord,
+  AdmSummary,
+  ChequeRecord,
+  CustomerMasterRecord,
+} from '../types';
+import {
+  formatLKR,
+  formatCompactLKR,
+  aggregateAdmIntelligence,
+  isOutstandingCheque,
+  getChequeOutstandingAmount,
+} from '../services/analytics';
+
+export type AnalyticsScopeMode = 'OUTSTANDING' | 'ALL';
 
 interface AdmPerformanceProps {
-  adms: AdmSummary[];
   allRecords: ChequeRecord[];
+  admsMaster?: AdmMasterRecord[];
   customersMaster?: CustomerMasterRecord[];
   onSelectCheque: (record: ChequeRecord) => void;
-  onFilterByAdm: (admCode: string) => void;
+  onFilterByAdm: (admCode: string, onlyOutstanding?: boolean) => void;
 }
 
 export const AdmPerformance: React.FC<AdmPerformanceProps> = ({
-  adms,
   allRecords,
+  admsMaster = [],
   customersMaster = [],
   onSelectCheque,
   onFilterByAdm,
 }) => {
+  const [viewMode, setViewMode] = useState<AnalyticsScopeMode>('OUTSTANDING');
   const [search, setSearch] = useState('');
-  const [selectedAdm, setSelectedAdm] = useState<AdmSummary | null>(null);
+  const [selectedAdmCode, setSelectedAdmCode] = useState<string | null>(null);
 
-  const filtered = adms.filter((a) => {
-    if (search) {
-      const q = search.toLowerCase();
-      return (
-        a.admCode.toLowerCase().includes(q) ||
-        a.admName.toLowerCase().includes(q) ||
-        a.topReturnReason.toLowerCase().includes(q) ||
-        (a.empId && a.empId.toLowerCase().includes(q)) ||
-        (a.teamName && a.teamName.toLowerCase().includes(q)) ||
-        (a.division && a.division.toLowerCase().includes(q)) ||
-        (a.divisionHeadName && a.divisionHeadName.toLowerCase().includes(q))
+  const outstandingRecords = useMemo(
+    () => allRecords.filter(isOutstandingCheque),
+    [allRecords]
+  );
+
+  const activeRecords = viewMode === 'OUTSTANDING' ? outstandingRecords : allRecords;
+
+  const adms = useMemo(
+    () =>
+      aggregateAdmIntelligence(
+        activeRecords,
+        admsMaster,
+        customersMaster,
+        viewMode === 'OUTSTANDING' ? 'UNRECOVERED_AMOUNT' : 'TOTAL_AMOUNT'
+      ),
+    [activeRecords, admsMaster, customersMaster, viewMode]
+  );
+
+  const summaryStats = useMemo(() => {
+    const allTotalValue = allRecords.reduce((s, r) => s + (r.amount || 0), 0);
+    const outstandingTotalValue = outstandingRecords.reduce(
+      (s, r) => s + getChequeOutstandingAmount(r),
+      0
+    );
+    const clearedValue = allRecords.reduce(
+      (s, r) =>
+        s +
+        (r.recoveredAmount ||
+          (r.recoveryStatus === 'RECOVERED' ? r.amount || 0 : 0)),
+      0
+    );
+    const clearedCount = Math.max(0, allRecords.length - outstandingRecords.length);
+    const clearancePct = allTotalValue > 0 ? (clearedValue / allTotalValue) * 100 : 0;
+
+    return {
+      allCount: allRecords.length,
+      allTotalValue,
+      outstandingCount: outstandingRecords.length,
+      outstandingTotalValue,
+      clearedCount,
+      clearedValue,
+      clearancePct,
+    };
+  }, [allRecords, outstandingRecords]);
+
+  const filtered = useMemo(() => {
+    return adms.filter((a) => {
+      if (search) {
+        const q = search.toLowerCase();
+        return (
+          a.admCode.toLowerCase().includes(q) ||
+          a.admName.toLowerCase().includes(q) ||
+          a.topReturnReason.toLowerCase().includes(q) ||
+          (a.empId && a.empId.toLowerCase().includes(q)) ||
+          (a.teamName && a.teamName.toLowerCase().includes(q)) ||
+          (a.division && a.division.toLowerCase().includes(q)) ||
+          (a.divisionHeadName && a.divisionHeadName.toLowerCase().includes(q))
+        );
+      }
+      return true;
+    });
+  }, [adms, search]);
+
+  const selectedAdm: AdmSummary | null = useMemo(() => {
+    if (!selectedAdmCode) return null;
+    return adms.find((a) => a.admCode.toLowerCase() === selectedAdmCode.toLowerCase()) || null;
+  }, [adms, selectedAdmCode]);
+
+  const selectedAdmCheques = useMemo(() => {
+    if (!selectedAdm) return [];
+    return activeRecords
+      .filter((r) => r.admCode.toLowerCase() === selectedAdm.admCode.toLowerCase())
+      .sort((a, b) =>
+        viewMode === 'OUTSTANDING'
+          ? getChequeOutstandingAmount(b) - getChequeOutstandingAmount(a)
+          : (b.amount || 0) - (a.amount || 0)
       );
-    }
-    return true;
-  });
+  }, [selectedAdm, activeRecords, viewMode]);
 
-  const selectedAdmCheques = selectedAdm
-    ? allRecords.filter((r) => r.admCode.toLowerCase() === selectedAdm.admCode.toLowerCase())
-    : [];
+  const selectedAdmCustomers = useMemo(() => {
+    if (!selectedAdm) return [];
+    return customersMaster.filter(
+      (c) => !c.requiresAdmMapping && c.admNumber.toLowerCase() === selectedAdm.admCode.toLowerCase()
+    );
+  }, [selectedAdm, customersMaster]);
 
-  const selectedAdmCustomers = selectedAdm
-    ? customersMaster.filter(
-        (c) => !c.requiresAdmMapping && c.admNumber.toLowerCase() === selectedAdm.admCode.toLowerCase()
-      )
-    : [];
+  const admsWithActivity = filtered.filter((a) => a.totalReturns > 0).length;
 
   return (
     <div className="space-y-4">
+      {/* Scope Switcher & Reconciliation Strip */}
+      <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-2xs space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-bold text-slate-900 tracking-tight">
+                ADM Exposure Scope
+              </h2>
+              <span
+                className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded ${
+                  viewMode === 'OUTSTANDING'
+                    ? 'bg-red-50 text-red-700 border border-red-200'
+                    : 'bg-slate-100 text-slate-700 border border-slate-200'
+                }`}
+              >
+                {viewMode === 'OUTSTANDING'
+                  ? 'Up-to-Date Outstanding Only'
+                  : 'All Past Data (Historical)'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {viewMode === 'OUTSTANDING'
+                ? 'Showing active unrecovered ADM exposure after excluding recovered & cleared cheques.'
+                : 'Showing all historical returned cheques across ADMs including cleared/recovered cases.'}
+            </p>
+          </div>
+
+          <div
+            className="inline-flex items-center p-1 bg-slate-100 rounded-lg border border-slate-200 self-start lg:self-auto"
+            role="group"
+            aria-label="ADM performance data scope toggle"
+          >
+            <button
+              type="button"
+              onClick={() => setViewMode('OUTSTANDING')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all whitespace-nowrap ${
+                viewMode === 'OUTSTANDING'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Clock className="w-3.5 h-3.5" />
+              <span>Current Outstanding (Up-to-Date)</span>
+              <span
+                className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
+                  viewMode === 'OUTSTANDING'
+                    ? 'bg-red-600 text-white'
+                    : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {summaryStats.outstandingCount}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setViewMode('ALL')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all whitespace-nowrap ${
+                viewMode === 'ALL'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>All Past Data (Historical)</span>
+              <span
+                className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
+                  viewMode === 'ALL'
+                    ? 'bg-slate-700 text-white'
+                    : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {summaryStats.allCount}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+          <button
+            type="button"
+            onClick={() => setViewMode('OUTSTANDING')}
+            className={`text-left p-2.5 rounded-lg border transition-colors ${
+              viewMode === 'OUTSTANDING'
+                ? 'bg-red-50/50 border-red-300 ring-1 ring-red-200'
+                : 'bg-slate-50/70 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+              <span>Current Outstanding (Active)</span>
+              <span className="font-mono text-red-700">{summaryStats.outstandingCount} cheques</span>
+            </div>
+            <div className="text-sm font-bold font-mono tabular-nums text-red-700 mt-0.5">
+              {formatLKR(summaryStats.outstandingTotalValue)}
+            </div>
+          </button>
+
+          <div className="p-2.5 rounded-lg border border-slate-200 bg-emerald-50/40">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+              <span className="inline-flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                Cleared / Recovered
+              </span>
+              <span className="font-mono text-emerald-700">
+                {summaryStats.clearancePct.toFixed(1)}% cleared
+              </span>
+            </div>
+            <div className="flex items-baseline justify-between mt-0.5">
+              <span className="text-sm font-bold font-mono tabular-nums text-emerald-700">
+                {formatLKR(summaryStats.clearedValue)}
+              </span>
+              <span className="text-[11px] text-slate-500 font-mono">
+                {summaryStats.clearedCount} cheques
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setViewMode('ALL')}
+            className={`text-left p-2.5 rounded-lg border transition-colors ${
+              viewMode === 'ALL'
+                ? 'bg-slate-900/5 border-slate-400 ring-1 ring-slate-300'
+                : 'bg-slate-50/70 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+              <span>All Returns (Past + Current)</span>
+              <span className="font-mono text-slate-700">{summaryStats.allCount} cheques</span>
+            </div>
+            <div className="text-sm font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+              {formatLKR(summaryStats.allTotalValue)}
+            </div>
+          </button>
+        </div>
+      </div>
+
       {/* Mandatory Analytical Neutrality Disclaimer Banner (Section 6C) */}
       <div className="p-4 bg-slate-50 border border-slate-300 rounded-lg text-slate-700 text-xs flex items-start gap-3">
         <Info className="w-5 h-5 text-slate-500 shrink-0 mt-0.5" />
@@ -77,19 +286,20 @@ export const AdmPerformance: React.FC<AdmPerformanceProps> = ({
       </div>
 
       {/* Search Toolbar */}
-      <div className="flex items-center justify-between gap-3 bg-white p-3.5 border border-slate-200 rounded-lg shadow-2xs">
-        <div className="relative flex-1 max-w-md">
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3.5 border border-slate-200 rounded-lg shadow-2xs">
+        <div className="relative flex-1 min-w-[220px] max-w-md">
           <Search className="absolute left-2.5 top-2.5 w-4 h-4 text-slate-400" />
           <input
             type="text"
-            placeholder="Search ADM by name, code, or top reason..."
+            placeholder="Search ADM by name, code, team, division, or top reason..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md focus:bg-white focus:outline-none focus:ring-1 focus:ring-red-600"
           />
         </div>
         <span className="text-xs text-slate-500 font-mono">
-          {filtered.length} ADMs identified in records
+          {filtered.length} ADMs ({admsWithActivity} with{' '}
+          {viewMode === 'OUTSTANDING' ? 'open outstanding' : 'historical returns'})
         </span>
       </div>
 
@@ -98,8 +308,8 @@ export const AdmPerformance: React.FC<AdmPerformanceProps> = ({
         {filtered.map((adm) => (
           <div
             key={adm.admCode}
-            onClick={() => setSelectedAdm(adm)}
-            className="bg-white border border-slate-200 rounded-lg p-4 hover:border-slate-300 shadow-2xs hover:shadow-xs transition-all cursor-pointer flex flex-col justify-between"
+            onClick={() => setSelectedAdmCode(adm.admCode)}
+            className="bg-white border border-slate-200 rounded-lg p-4 hover:border-slate-300 shadow-2xs hover:shadow-xs transition-all cursor-pointer flex flex-col justify-between group"
           >
             <div>
               <div className="flex items-center justify-between mb-2">
@@ -126,7 +336,7 @@ export const AdmPerformance: React.FC<AdmPerformanceProps> = ({
                     </span>
                   )}
                   <span className="text-xs text-slate-500 font-mono font-medium">
-                    {adm.totalReturns} Cheques
+                    {adm.totalReturns} {viewMode === 'OUTSTANDING' ? 'Open' : 'Cheques'}
                   </span>
                 </div>
               </div>
@@ -153,24 +363,45 @@ export const AdmPerformance: React.FC<AdmPerformanceProps> = ({
 
               <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-2 gap-2 text-xs">
                 <div>
-                  <span className="text-[10px] text-slate-500 block uppercase">Recorded Value</span>
-                  <span className="font-mono font-bold text-slate-900 text-sm">
+                  <span className="text-[10px] text-slate-500 block uppercase">
+                    {viewMode === 'OUTSTANDING' ? 'Current Outstanding' : 'Recorded Value'}
+                  </span>
+                  <span
+                    className={`font-mono font-bold text-sm ${
+                      viewMode === 'OUTSTANDING'
+                        ? adm.totalValue > 0
+                          ? 'text-red-600'
+                          : 'text-emerald-700'
+                        : 'text-slate-900'
+                    }`}
+                  >
                     {formatLKR(adm.totalValue)}
                   </span>
                 </div>
                 <div>
-                  <span className="text-[10px] text-slate-500 block uppercase">Unrecovered</span>
-                  <span className="font-mono font-bold text-red-600 text-sm">
-                    {formatLKR(adm.unrecoveredExposure)}
+                  <span className="text-[10px] text-slate-500 block uppercase">
+                    {viewMode === 'OUTSTANDING' ? 'Avg Open Exposure' : 'Unrecovered'}
+                  </span>
+                  <span
+                    className={`font-mono font-bold text-sm ${
+                      viewMode === 'OUTSTANDING' ? 'text-slate-700' : 'text-red-600'
+                    }`}
+                  >
+                    {viewMode === 'OUTSTANDING'
+                      ? formatLKR(adm.averageAmount)
+                      : formatLKR(adm.unrecoveredExposure)}
                   </span>
                 </div>
               </div>
 
               <div className="mt-3 pt-2 text-[11px] text-slate-600 space-y-1">
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-500">Portfolio / Return Cx:</span>
+                  <span className="text-slate-500">
+                    {viewMode === 'OUTSTANDING' ? 'Portfolio / Open Cx:' : 'Portfolio / Return Cx:'}
+                  </span>
                   <span className="font-semibold text-slate-800">
-                    {adm.masterCustomerCount ?? 0} Master / {adm.uniqueCustomers} w/ Returns
+                    {adm.masterCustomerCount ?? 0} Master / {adm.uniqueCustomers}{' '}
+                    {viewMode === 'OUTSTANDING' ? 'open' : 'w/ Returns'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
@@ -185,7 +416,10 @@ export const AdmPerformance: React.FC<AdmPerformanceProps> = ({
                 )}
                 <div className="flex items-center justify-between truncate">
                   <span className="text-slate-500">Top Root Cause:</span>
-                  <span className="font-medium text-slate-800 truncate max-w-[140px]" title={adm.topReturnReason}>
+                  <span
+                    className="font-medium text-slate-800 truncate max-w-[140px]"
+                    title={adm.topReturnReason}
+                  >
                     {adm.topReturnReason}
                   </span>
                 </div>
@@ -194,7 +428,9 @@ export const AdmPerformance: React.FC<AdmPerformanceProps> = ({
 
             <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
               <span className="text-[11px] text-red-600 font-semibold group-hover:underline">
-                View Portfolio History →
+                {viewMode === 'OUTSTANDING'
+                  ? 'View Outstanding Portfolio →'
+                  : 'View Portfolio History →'}
               </span>
               <span className="text-[10px] text-slate-400 font-mono">
                 Avg {formatCompactLKR(adm.averageAmount)}
@@ -216,19 +452,53 @@ export const AdmPerformance: React.FC<AdmPerformanceProps> = ({
                     {selectedAdm.admCode}
                   </span>
                   {selectedAdm.empId && (
-                    <span className="font-mono text-xs text-slate-600">Emp ID: {selectedAdm.empId}</span>
+                    <span className="font-mono text-xs text-slate-600">
+                      Emp ID: {selectedAdm.empId}
+                    </span>
                   )}
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                      viewMode === 'OUTSTANDING'
+                        ? 'bg-red-50 text-red-700 border border-red-200'
+                        : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {viewMode === 'OUTSTANDING' ? 'Current Outstanding' : 'All Past Data'}
+                  </span>
                 </div>
                 <div className="text-xs text-slate-500 mt-1 flex flex-wrap gap-x-3 gap-y-0.5">
-                  {selectedAdm.teamName && <span>Team: <strong className="text-slate-700">{selectedAdm.teamName}</strong></span>}
-                  {selectedAdm.division && <span>Division: <strong className="text-slate-700">{selectedAdm.division}</strong></span>}
-                  {selectedAdm.divisionHeadName && <span>Division Head: <strong className="text-slate-700">{selectedAdm.divisionHeadName}</strong></span>}
-                  {selectedAdm.mobileNo && <span>Mobile: <strong className="text-slate-700 font-mono">{selectedAdm.mobileNo}</strong></span>}
-                  {selectedAdm.email && <span>E-mail: <strong className="text-slate-700">{selectedAdm.email}</strong></span>}
+                  {selectedAdm.teamName && (
+                    <span>
+                      Team: <strong className="text-slate-700">{selectedAdm.teamName}</strong>
+                    </span>
+                  )}
+                  {selectedAdm.division && (
+                    <span>
+                      Division: <strong className="text-slate-700">{selectedAdm.division}</strong>
+                    </span>
+                  )}
+                  {selectedAdm.divisionHeadName && (
+                    <span>
+                      Division Head:{' '}
+                      <strong className="text-slate-700">{selectedAdm.divisionHeadName}</strong>
+                    </span>
+                  )}
+                  {selectedAdm.mobileNo && (
+                    <span>
+                      Mobile:{' '}
+                      <strong className="text-slate-700 font-mono">{selectedAdm.mobileNo}</strong>
+                    </span>
+                  )}
+                  {selectedAdm.email && (
+                    <span>
+                      E-mail: <strong className="text-slate-700">{selectedAdm.email}</strong>
+                    </span>
+                  )}
                 </div>
               </div>
               <button
-                onClick={() => setSelectedAdm(null)}
+                type="button"
+                onClick={() => setSelectedAdmCode(null)}
                 className="p-1 text-slate-400 hover:text-slate-600 rounded"
               >
                 ✕
@@ -254,9 +524,15 @@ export const AdmPerformance: React.FC<AdmPerformanceProps> = ({
                       <tbody className="divide-y divide-slate-100">
                         {selectedAdmCustomers.map((c) => (
                           <tr key={c.id}>
-                            <td className="py-1.5 px-2.5 font-mono text-slate-700">{c.customerId}</td>
-                            <td className="py-1.5 px-2.5 font-medium text-slate-900">{c.customerName}</td>
-                            <td className="py-1.5 px-2.5 font-mono text-slate-600">{c.customerPhone || '—'}</td>
+                            <td className="py-1.5 px-2.5 font-mono text-slate-700">
+                              {c.customerId}
+                            </td>
+                            <td className="py-1.5 px-2.5 font-medium text-slate-900">
+                              {c.customerName}
+                            </td>
+                            <td className="py-1.5 px-2.5 font-mono text-slate-600">
+                              {c.customerPhone || '—'}
+                            </td>
                             <td className="py-1.5 px-2.5 text-[10px]">{c.customerStatus}</td>
                           </tr>
                         ))}
@@ -268,71 +544,91 @@ export const AdmPerformance: React.FC<AdmPerformanceProps> = ({
 
               <div>
                 <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-2">
-                  Returned Cheques History ({selectedAdmCheques.length})
+                  {viewMode === 'OUTSTANDING'
+                    ? `Current Outstanding Cheques (${selectedAdmCheques.length})`
+                    : `Returned Cheques History (${selectedAdmCheques.length})`}
                 </h4>
-              <div className="border border-slate-200 rounded overflow-hidden">
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                    <tr>
-                      <th className="py-2 px-2.5">Date</th>
-                      <th className="py-2 px-2.5">Customer</th>
-                      <th className="py-2 px-2.5">Cheque Ref</th>
-                      <th className="py-2 px-2.5 text-right">Amount (LKR)</th>
-                      <th className="py-2 px-2.5">Reason</th>
-                      <th className="py-2 px-2.5">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {selectedAdmCheques.map((chq) => (
-                      <tr
-                        key={chq.id}
-                        onClick={() => {
-                          setSelectedAdm(null);
-                          onSelectCheque(chq);
-                        }}
-                        className="hover:bg-slate-50 cursor-pointer transition-colors"
-                      >
-                        <td className="py-2 px-2.5 font-mono text-[11px] text-slate-600">
-                          {chq.datePosted}
-                        </td>
-                        <td className="py-2 px-2.5 font-semibold text-slate-900">
-                          {chq.cxName}
-                        </td>
-                        <td className="py-2 px-2.5 font-mono text-slate-700">
-                          {chq.description}
-                        </td>
-                        <td className="py-2 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-900">
-                          {formatLKR(chq.amount)}
-                        </td>
-                        <td className="py-2 px-2.5 text-slate-700 truncate max-w-[150px]">
-                          {chq.normalizedReason}
-                        </td>
-                        <td className="py-2 px-2.5 text-[10px]">
-                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800">
-                            {chq.recoveryStatus.replace(/_/g, ' ')}
-                          </span>
-                        </td>
+                <div className="border border-slate-200 rounded overflow-hidden">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                      <tr>
+                        <th className="py-2 px-2.5">Date</th>
+                        <th className="py-2 px-2.5">Customer</th>
+                        <th className="py-2 px-2.5">Cheque Ref</th>
+                        <th className="py-2 px-2.5 text-right">
+                          {viewMode === 'OUTSTANDING' ? 'Outstanding (LKR)' : 'Amount (LKR)'}
+                        </th>
+                        <th className="py-2 px-2.5">Reason</th>
+                        <th className="py-2 px-2.5">Status</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {selectedAdmCheques.map((chq) => (
+                        <tr
+                          key={chq.id}
+                          onClick={() => {
+                            setSelectedAdmCode(null);
+                            onSelectCheque(chq);
+                          }}
+                          className="hover:bg-slate-50 cursor-pointer transition-colors"
+                        >
+                          <td className="py-2 px-2.5 font-mono text-[11px] text-slate-600">
+                            {chq.datePosted}
+                          </td>
+                          <td className="py-2 px-2.5 font-semibold text-slate-900">
+                            {chq.cxName}
+                          </td>
+                          <td className="py-2 px-2.5 font-mono text-slate-700">
+                            {chq.description}
+                          </td>
+                          <td className="py-2 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-900">
+                            {formatLKR(
+                              viewMode === 'OUTSTANDING'
+                                ? getChequeOutstandingAmount(chq)
+                                : chq.amount
+                            )}
+                          </td>
+                          <td className="py-2 px-2.5 text-slate-700 truncate max-w-[150px]">
+                            {chq.normalizedReason}
+                          </td>
+                          <td className="py-2 px-2.5 text-[10px]">
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800">
+                              {chq.recoveryStatus.replace(/_/g, ' ')}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                      {selectedAdmCheques.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="py-6 text-center text-slate-400">
+                            No {viewMode === 'OUTSTANDING' ? 'open outstanding' : 'returned'} cheques for this ADM.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
 
             <div className="flex items-center justify-between px-6 py-3 border-t border-slate-200 bg-slate-50">
               <button
+                type="button"
                 onClick={() => {
-                  onFilterByAdm(selectedAdm.admCode);
-                  setSelectedAdm(null);
+                  onFilterByAdm(selectedAdm.admCode, viewMode === 'OUTSTANDING');
+                  setSelectedAdmCode(null);
                 }}
                 className="text-xs font-semibold text-red-600 hover:text-red-700 flex items-center gap-1"
               >
-                <span>Filter Entire Platform by {selectedAdm.admCode}</span>
+                <span>
+                  Filter Register by {selectedAdm.admCode}
+                  {viewMode === 'OUTSTANDING' ? ' (Outstanding)' : ''}
+                </span>
                 <ExternalLink className="w-3 h-3" />
               </button>
               <button
-                onClick={() => setSelectedAdm(null)}
+                type="button"
+                onClick={() => setSelectedAdmCode(null)}
                 className="px-4 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded"
               >
                 Close

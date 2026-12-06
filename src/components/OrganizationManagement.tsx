@@ -20,7 +20,7 @@ import {
   HistoricalLinkageAudit,
   UserProfile,
 } from '../types';
-import { formatLKR } from '../services/analytics';
+import { formatLKR, deduplicateDivisions } from '../services/analytics';
 import {
   SaveDivisionHeadInput,
   SaveTeamInput,
@@ -123,12 +123,12 @@ export const OrganizationManagement: React.FC<OrganizationManagementProps> = ({
   const reviewAdmsCount = adms.filter((a) => a.verificationStatus === 'NEEDS_VERIFICATION').length;
 
   const existingDivisions = useMemo(() => {
-    const set = new Set<string>();
+    const raw: (string | undefined)[] = [];
     for (const h of divisionHeads) {
-      for (const d of h.divisions || []) if (d) set.add(d);
+      for (const d of h.divisions || []) if (d) raw.push(d);
     }
-    for (const t of teams) if (t.division) set.add(t.division);
-    return Array.from(set).sort();
+    for (const t of teams) if (t.division) raw.push(t.division);
+    return deduplicateDivisions(raw);
   }, [divisionHeads, teams]);
 
   const filteredTeams = useMemo(() => {
